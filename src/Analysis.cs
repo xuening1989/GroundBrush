@@ -156,7 +156,8 @@ public sealed partial class Analysis {
     }
     // 在物理尺度相近的小块上拟合斜平面，剔除离群点。中位偏低值减小树冠和车身的干扰。
     void FindSurface() {
-        tile=Math.Max(1,(int)Math.Min(128,Math.Round(.255/R)));
+        // 室内用较小的拟合块，避免坡脚和上层平台的高度被相邻地板拉低。
+        tile=Math.Max(1,(int)Math.Min(128,Math.Round((Indoor ? .16 : .255)/R)));
         nx=(W+tile-1)/tile;ny=(H+tile-1)/tile;
         double size=tile*R;
         patches=new Patch[nx*ny];

@@ -82,6 +82,15 @@ internal sealed class PassForm : Form {
             if(e.Button==MouseButtons.Right){drag=e.Location;panning=true;view.Capture=true;return;}
             if(e.Button!=MouseButtons.Left)return;
             int k=At(e.Location);if(k<0)return;
+            if(Trip?.RangeGaps!=null){
+                int closest=-1;double best=7*7;
+                foreach(int gap in Trip.RangeGaps){
+                    var p=ToScreen(Grid.XY(gap));
+                    double d=(p.X-e.X)*(p.X-e.X)+(p.Y-e.Y)*(p.Y-e.Y);
+                    if(d<=best){closest=gap;best=d;}
+                }
+                if(closest>=0){ShowGap(closest);view.Invalidate();return;}
+            }
             if(start<0&&focus<0)foreach(var item in VisibleSites()){
                 var p=ToScreen(Grid.XY(item.Index));
                 if(Math.Abs(p.X-e.X)<=7&&Math.Abs(p.Y-e.Y)<=7){list.SelectedItem=item;return;}
@@ -147,13 +156,13 @@ internal sealed class PassForm : Form {
             Grid=data.Item1;sites=data.Item2;
             profile.Text=$"{(simulate?"自动清理预览":"当前编辑图")}   ·   {(limit?"道路范围":"全图白格")}\n加边距 {(car.Nose+car.Tail)*100:G4} × {car.Half*200:G4} cm   膨胀 {car.Inflation*100:G4} cm";
             summary.Text=$"车心初筛 {Grid.Field.LargeAreas} 个较大区域，复核 {sites.Count} 组\n{(limit?"白格仍需现场确认。":"含未扫描白区，请核对真实路面。")}";
-            hint.Text="深绿为车心主区，蓝色为分离区域，浅绿为转向余量较小处。橙色为膨胀带，深色为阻挡。紫色虚线标出侧移边界。";
             Filter();Render();ResetLine();
         }catch(Exception ex){Grid=null;result.Text="检查失败。"+ex.Message;}
         finally{LockUI(false);view.Invalidate();}
     }
     void ResetLine(){
         Trip=null;start=end=focus=-1;list.ClearSelected();jump.Enabled=false;
+        hint.Text="深绿为车心主区，蓝色为分离区域，浅绿为转向余量较小处。橙色为膨胀带，深色为阻挡。紫色虚线标出侧移边界。";
         result.ForeColor=Ink;
         result.Text="在图上依次单击起点和终点。先查直线，再按侧移限值和全图搜索。\n\n点击圆点或列表定位疑点。检查不改地图。";
         view.Invalidate();
@@ -167,6 +176,7 @@ internal sealed class PassForm : Form {
     internal async Task Locate(){
         if(Busy||!(list.SelectedItem is RoadSite s)||Grid==null)return;
         Trip=null;start=end=-1;focus=s.Index;
+        hint.Text="请核对实测点云和障碍位置。可用输入两点复核此处的通行余量。";
         cx=focus%A.W+.5;cy=focus/A.W+.5;
         zoom=1;zoom=Math.Max(1,Math.Min(150,Math.Min(view.Width,view.Height)*A.R/(ZoomScale*(s.Group==2?16:7))));
         jump.Enabled=true;result.ForeColor=Ink;
@@ -177,10 +187,18 @@ internal sealed class PassForm : Form {
     internal async Task Measure(int from,int to,int mark=-1){
         if(Busy||Grid==null)return;
         LockUI(true);start=from;end=to;focus=mark;Trip=null;
+        hint.Text=$"起点格心 {Grid.World(from)} m\n终点格心 {Grid.World(to)} m";
         result.Text="检查转弯与车身扫掠…";view.Invalidate();
         try{
-            Trip=await Task.Run(()=>Grid.Check(from,to));
-            var d=Trip.Direct;var q=Trip.Route;
+            bool compare=mark<0&&A.Indoor&&A.Range?.Automatic==true&&!ed.ScopeDirty;
+            Trip=await Task.Run(()=>Grid.Check(from,to,compare));
+            var d=Trip.Direct;var q=Trip.Route??Trip.Comparison;
+            if(q!=null){
+                var a=q.Line[q.Line.Length-2];var b=q.Line[q.Line.Length-1];
+                double yaw=A.Map.Yaw+Math.Atan2(a.Y-b.Y,b.X-a.X);
+                hint.Text+=$"\n末段进入角 {Math.IEEERemainder(yaw*180/Math.PI,360):F1}°（地图 +X 逆时针）";
+            }
+            if(Trip.Comparison!=null){ShowGap(Trip.RangeGaps[0]);return;}
             if(focus<0)focus=d.Hit>=0?d.Hit:d.Outside>=0?d.Outside:d.Inscribed;
             result.ForeColor=q==null||!Trip.InBand||!q.Buffer?Rust:Teal;
             string why=d.Clear?"外廓无碰撞":d.Hit>=0?"直线触格 "+Grid.World(d.Hit):d.Outside>=0?"直线超出检查范围":"车心进入内切膨胀区";
@@ -188,6 +206,16 @@ internal sealed class PassForm : Form {
                 $"\n侧移 {q.Deviation:F2} m   限制 ±{Trip.Limit:F2} m\n全长 {q.Length:F2} m   代价峰值 {q.Peak}\n车身外 {Vehicle.Clearance*100:G3} cm {(q.Buffer?"通过":"不足")}   ·   静态几何检查");
         }catch(Exception ex){result.Text="检查失败。"+ex.Message;}
         finally{LockUI(false);view.Invalidate();}
+    }
+    void ShowGap(int k){
+        focus=k;
+        var q=Trip.Comparison;
+        double z=A.Bottom[k]-A.Floor[k];
+        string height=Analysis.Finite(A.Bottom[k])&&Analysis.Finite(A.Floor[k])?
+            $"最低回波相对拟合地面 {z:+0.00;-0.00;0} m":"缺少回波或地面估计";
+        result.ForeColor=Rust;
+        result.Text=$"道路范围内未通过 · 仅作全图对照\n侧移 {q.Deviation:F2}/{Trip.Limit:F2} m   {Vehicle.Clearance*100:G3} cm 净空{(q.Buffer?"满足":"不足")}\n"+
+            $"车心超出范围 {Trip.RangeGaps.Length} 格   {Grid.World(k)}\n{height}\n点标记定位，需核实地面和净高。";
     }
     void Render(){
         if(Grid==null)return;
@@ -243,6 +271,7 @@ internal sealed class PassForm : Form {
                 using(var pen=new Pen(Color.White,5))g.DrawLines(pen,path);
                 using(var pen=new Pen(Color.FromArgb(0,68,147),2.8f))g.DrawLines(pen,path);
             }
+            if(Trip.RangeGaps!=null)foreach(int k in Trip.RangeGaps)Mark(k,Rust,null);
         }
         Mark(focus,focus>=0&&Grid.Field.Dist[focus]>0?Color.Indigo:Rust,null);Mark(start,Ink,"起");Mark(end,Teal,"终");
     }

@@ -47,6 +47,7 @@ public sealed partial class Analysis {
         InteriorMask=new bool[n];
         int rad=Math.Max(1,(int)Math.Ceiling(.12/R)),span=rad*2+1;
         int guard=Math.Max(1,(int)Math.Ceiling(.16/R));
+        int reach=Math.Max(1,(int)Math.Ceiling(.30/R));
         for(int y=0;y<H;y++)for(int x=0;x<W;x++){
             int k=y*W+x;
             bool occupied=Map.IsOccupied(Map.Pixels[k]);
@@ -54,14 +55,14 @@ public sealed partial class Analysis {
             else if(!Map.IsFree(Map.Pixels[k]))continue;
             if(Region[k]==0||Math.Abs(Floor[k]-level)>.30||x<rad||x>=W-rad||y<rad||y>=H-rad)continue;
             int measured=count(x-rad,y-rad,x+rad,y+rad);
-            if(measured<span*span*.30)continue;
+            if(!occupied&&measured<span*span*.30)continue;
             if(hits[k]>0){
                 if(!occupied||low[k]<.45||high[k]>2.15||hits[k]>8)continue;
                 var kind=Floating(x,y,k,measured);
                 if(kind==Kind.Solid)continue;
                 Class[k]=kind;
             }else if(occupied){
-                if(floorHits[k]==0||measured<span*span*.55||Bottom[k]-Floor[k]<-.04||Uneven(x,y,k))continue;
+                if(Math.Abs(Bottom[k]-Floor[k])>.04||!Continuous(x,y,k,measured))continue;
                 // 保留净空不明的上方结构。只有地板和足够高的投影才允许整格变白。
                 if(Top[k]-Floor[k]<=.04)Class[k]=Kind.Ground;
                 else if(!overhead[k] && Top[k]-Floor[k]>3 && Top[k]-Bottom[k]>3)Class[k]=Kind.High;
@@ -72,17 +73,20 @@ public sealed partial class Analysis {
         }
         return road;
 
-        // 附近一片实测地板低于拟合面，可能正跨过台阶边缘。不能把台阶上沿当作平地。
-        bool Uneven(int x,int y,int k){
-            int step=Math.Max(1,(int)Math.Round(.04/R)),seen=0,lower=0;
-            for(int v=y-3*step;v<=y+3*step;v+=step)for(int u=x-3*step;u<=x+3*step;u+=step){
-                if(u<0||v<0||u>=W||v>=H)continue;
-                float z=Bottom[v*W+u]-Floor[k];
-                if(!Finite(z)||z>.30)continue;
-                seen++;
-                if(z<-.025)lower++;
-            }
-            return seen<6||lower*5>=seen;
+        // 稀疏斜面要求四个象限都有同一片地面的实测支撑。缺测格不计入证据。
+        bool Continuous(int x,int y,int k,int measured){
+            int sides=0,seen=0,lower=0,blocked=0;
+            for(int v=Math.Max(0,y-reach);v<=Math.Min(H-1,y+reach);v++)
+                for(int u=Math.Max(0,x-reach);u<=Math.Min(W-1,x+reach);u++){
+                    int b=v*W+u;
+                    if(Bottom[b]<Floor[k]-.08)lower++;
+                    if(Math.Abs(u-x)<=rad&&Math.Abs(v-y)<=rad&&hits[b]>0)blocked++;
+                    if(Region[b]!=Region[k]||floorHits[b]==0||u==x||v==y)continue;
+                    seen++;
+                    sides|=1<<((u<x?1:0)+(v<y?2:0));
+                }
+            // 台阶下沿的回波达到支撑格的 2%，或近处障碍达到地板格的 1/4 时保留。
+            return sides==15&&seen>=Math.Min(24,reach*reach)&&lower*50<seen&&blocked*4<measured;
         }
 
         Kind Floating(int x,int y,int k,int measured){
@@ -101,7 +105,8 @@ public sealed partial class Analysis {
                 lower=Math.Min(lower,low[b]);upper=Math.Max(upper,high[b]);
             }
             if(upper-lower>.20)return Kind.Solid;
-            return clear&&samples<=3&&upper-lower<=.045&&!Uneven(x,y,k) ? Kind.Isolated : Kind.Check;
+            // 新切入的低矮物体即使只有一次回波，也留给人工复核。
+            return clear&&lower>=.80&&samples<=3&&upper-lower<=.045&&Continuous(x,y,k,measured) ? Kind.Isolated : Kind.Check;
         }
     }
 }

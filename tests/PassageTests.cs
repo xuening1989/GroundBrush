@@ -38,14 +38,42 @@ static class PassageTests {
         raw[32*w+44]=254;
         var restricted=Enumerable.Repeat((byte)255,w*h).ToArray();
         for(int y=0;y<h;y++)restricted[y*w+46]=0;
-        var check=new Passage(map,raw,restricted,car).Check(a,b);
-        Require(check.Route==null&&!check.Direct.Clear&&Test(car).Direct.Clear,"范围限制或取消限制错误");
+        var scoped=new Passage(map,raw,restricted,car);
+        var check=scoped.Check(a,b);
+        Require(check.Route==null&&!check.Direct.Clear&&Test(car).Direct.Clear&&check.Comparison==null,"范围限制或取消限制错误");
+        var compare=scoped.Check(a,b,true);
+        Require(compare.Route==null&&!compare.InBand&&!compare.Comparison.Buffer&&
+            compare.RangeGaps.SequenceEqual(new[]{32*w+46}),"范围外采样去重或净空不足提示错误");
+        compare=new Passage(map,raw,restricted,narrow).Check(a,b,true);
+        Require(compare.Route==null&&!compare.InBand&&compare.Comparison.Buffer&&restricted[32*w+46]==0,
+            "全图净空满足不能改变道路范围或判定通过");
+        raw[32*w+44]=128;
+        Require(new Passage(map,raw,restricted,narrow).Check(a,b,true).Comparison==null,"对照线穿过未知格");
+        raw[32*w+44]=254;
         for(int k=0;k<raw.Length;k++)raw[k]=(byte)(raw[k]==0?255:1);
         map.Negate=true;
         Require(Test(car).Direct.Clear,"反色地图误判");
         raw[w*32+44]=255;
         Require(!Test(car).Direct.Clear,"反色障碍漏判");
-        Console.WriteLine("PASS 车身边距、软膨胀、斜距、未知、道路范围、反色图");
+        Console.WriteLine("PASS 车身边距、软膨胀、斜距、未知、道路范围及只读对照、反色图");
+        Approach(car);
+    }
+    static void Approach(Vehicle car){
+        // 80 cm 窄口后靠近侧墙停车。要先摆正车身，再提前转向，不能靠移动终点取得净空。
+        const int w=550,h=180,start=96*w+40,end=77*w+490;
+        var raw=Enumerable.Repeat((byte)254,w*h).ToArray();
+        for(int y=0;y<h;y++)if(y<76||y>115)raw[y*w+136]=0;
+        for(int y=0;y<=56;y++)for(int x=390;x<w;x++)raw[y*w+x]=0;
+        var map=new Map{W=w,H=h,Resolution=.02,Pixels=raw,Free=.25,Occ=.65};
+        var grid=new Passage(map,raw,null,car);
+        var trip=grid.Check(start,end);
+        var route=trip.Route;
+        Require(!trip.Direct.Buffer&&trip.InBand&&route.Clear&&route.Buffer,"窄口及末段未找到净空合格的绕行");
+        Require(route.Line.First()==grid.XY(start)&&route.Line.Last()==grid.XY(end)&&
+            route.Curvature<=1/car.Turn,"绕行移动了端点或超出转弯约束");
+        var closer=grid.Check(start,end-w);
+        Require(closer.Direct.Clear&&closer.Route!=null&&!closer.Route.Buffer,"终点贴墙不能报净空通过");
+        Console.WriteLine("PASS 窄口摆正、末段进入角、端点保持及临界净空");
     }
     public static void Window(Editor ed) {
         using(var img=new Renderer(ed))

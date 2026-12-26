@@ -41,7 +41,7 @@ For the example above, `output/` contains `park_align_ground.pgm`, `park_align_g
 
 | Preset | Resolution | Z range | Neighbor radius | Minimum neighbors |
 | --- | --- | --- | --- | --- |
-| Indoor | 0.02 m | 0.8 to 1.8 m | 0.5 m | 10 |
+| Indoor | 0.02 m | 0.10 to 1.80 m | 0.5 m | 10 |
 | Outdoor | 0.08 m | −6.5 to 6.5 m | 0.5 m | 10 |
 
 Z is measured after the configured inverse pose transform. Distances use metres and rotations use radians. The automatic indoor preset may adjust for a floor offset when it detects both floor and ceiling. Check the preview on ramps, tall workshops and multi-level scans. Folder selection prefers an original cloud over its matching `_loc` and skips `_crop*` and `_loc2`. Select a file explicitly if the folder contains more than one site.
@@ -62,7 +62,9 @@ For embedding, host the file where scripts and iframes are allowed. Click **嵌�
 
 ### Indoor floors
 
-The floor and ceiling are estimated separately. Automatic cleanup requires support from the surrounding floor. It keeps uncertain structures near walls, low obstacles and height changes. Select **残留检查** to step through groups using **上一处** and **下一处**. Only use **清理本组** after verifying that the whole group is clear.
+To include low objects omitted by an older 0.80 m slice, regenerate the map from the original PCD and use its matching YAML. When upgrading just the EXE, check the indoor YAML in `config/`. A local template takes precedence over the built-in preset.
+
+On sparse ramps, automatic cleanup checks the local floor height and looks for measured floor points in all four quadrants. It keeps uncertain cells near drops and dense obstacles. Check low objects and platform edges in the 3D view. Use **残留检查**, **上一处** and **下一处** to review groups. Only use **清理本组** after verifying that the whole group is clear.
 
 The indoor mask limits automatic cleanup. Manual tools can reach outside it. Smart tools still require evidence. **强制擦除** (Force erase) can also remove obstacles or mark unknown cells free. To edit one cell, reduce the brush diameter to **单格** and click once.
 
@@ -77,6 +79,10 @@ The outdoor refinement checks local surface continuity before testing whether is
 ## Passage checks
 
 Press **F8** or click **通行检查**. The read-only window can preview automatic cleanup or examine the current edited grid. Select two points on the map or enter map coordinates. A blue curve is a candidate route. A red straight segment is blocked. Orange indicates limited clearance.
+
+The check uses the centres of the selected cells. The panel shows the evaluated coordinates and final approach angle, measured counterclockwise from map +X. When the first curve lacks clearance, the checker can reuse the same search to straighten the approach through a narrow opening and turn earlier near the destination. The endpoints stay fixed. Every candidate must pass the same swept-footprint, turning and map checks. Check the lateral offset and the separate 10 cm clearance result before using a route as a reference. A failed search does not prove the entire corridor is blocked.
+
+With **限道路范围** enabled on an automatic indoor mask, a failed two-point search can show a read-only comparison. The checker keeps the same endpoints, vehicle, obstacles and lateral limit while checking the grid without the mask. Markers identify sampled vehicle centres outside the mask. Click a marker to see its coordinates and the lowest return relative to the estimated floor. **回编辑器定位** opens that location in the editor. The scoped check still fails even if the comparison meets the clearance target. Verify the floor and overhead clearance on site. Edited and imported masks skip the comparison.
 
 Under **车身参数**, check the front and rear distances from the reference point, width, padding, inflation radius, cost factor, lateral offset and minimum turning radius. The window shows the active dimensions. Changes apply to this check only. Reset restores the embedded defaults. Inflation costs and physical clearance are evaluated separately.
 

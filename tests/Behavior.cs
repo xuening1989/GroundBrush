@@ -146,6 +146,7 @@ class Behavior {
             if(i==K(92,25)){Obstacle(.7);Obstacle(1.5);}
             if(i==K(25,55))Obstacle(.08);
             if(i==K(55,55))Obstacle(2.82);
+            if(i==K(73,55))Obstacle(.62);
             if(i==K(90,55))pixels[i]=0;
             if(i==K(25,77))pixels[i]=155;
             if(x==118&&y>=20&&y<=84)for(int j=1;j<=9;j++)Obstacle(j*.2);
@@ -162,7 +163,7 @@ class Behavior {
         var expected=(byte[])pixels.Clone();
         expected[K(25,25)]=254;
         e.High=false;
-        Check(e.Auto()==1&&e.Pixels.SequenceEqual(expected),"孤点清理误改低障碍、细杆、墙、空洞、灰格或投影");
+        Check(e.Auto()==1&&e.Pixels.SequenceEqual(expected),"孤点清理误改低障碍、单次低回波、细杆、墙、空洞、灰格或投影");
         expected[K(90,55)]=254;
         e.High=true;
         Check(e.Auto()==1&&e.Pixels.SequenceEqual(expected),"净空不足或混合高度被清除");
@@ -171,10 +172,10 @@ class Behavior {
         string tag=Encoding.ASCII.GetString(old,0,old.Length-pixels.Length).Replace(" indoor auto"," auto");
         File.WriteAllBytes(roi,Encoding.ASCII.GetBytes(tag).Concat(new byte[pixels.Length]).ToArray());
         a=input.Analyze();
-        Check(a.Allowed.SequenceEqual(a.Generated)&&a.RoadCells>0,"沿用了室外自动范围");
+        Check(a.Range.Automatic&&a.Allowed.SequenceEqual(a.Generated)&&a.RoadCells>0,"沿用了室外自动范围");
         a.SetRange(new byte[pixels.Length]);a.Range.Save(true);
         a=input.Analyze();e=new Editor(a);
-        Check(a.RoadCells==0&&e.Auto()==0,"手动范围未保留");
+        Check(!a.Range.Automatic&&a.RoadCells==0&&e.Auto()==0,"手动范围未保留");
         var pair=e.Scan().Single(g=>g.Count==2);
         Check(e.ClearGroup(pair)==2&&e.Pixels[K(56,25)]==254&&e.Pixels[K(59,25)]==254,"组清理越界或漏格");
         e.History(false);Check(e.Pixels.SequenceEqual(pixels),"组清理未完整撤销");
@@ -188,6 +189,29 @@ class Behavior {
         var explicitMap=Map.Load(path,null,SliceSettings.SceneMark+"outdoor\n"+a.Map.Text);
         Check(!new Analysis(explicitMap,input.Pcd).Indoor,"显式室外选择被覆盖");
         Console.WriteLine("PASS 室内孤点、障碍保护、范围迁移、手动组清理和恢复");
+    }
+    static void IndoorRamp() {
+        var data=new List<string>();
+        // 6 cm 采样间距落在 2 cm 栅格上。左侧缓坡，右侧抬高 16 cm，坡上另有一条低挡板。
+        for(int y=0;y<=60;y++)for(int x=0;x<=90;x++){
+            double z=.10+.001*x+(x>=55?.16:0);
+            void Add(double height)=>data.Add(FormattableString.Invariant($"{x*.06:F3} {y*.06:F3} {height:F3}"));
+            Add(z);
+            if(x==32&&y>=15&&y<=45)Add(z+.12);
+        }
+        string source=Name("缓坡_align.pcd");
+        Text(source,"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nPOINTS "+data.Count+"\nDATA ascii\n"+string.Join("\n",data));
+        var cut=Slicer.Cut(Cloud.Load(source),SliceSettings.Parse(SliceSettings.Template(0)));
+        var input=Slicer.SaveInitial(cut,source,Name("缓坡.pgm"),true,true);
+        var a=input.Analyze();
+        var e=new Editor(a);
+        int At(int x,int y)=>a.Index((float)(x*.06),(float)(y*.06));
+        Check(a.Map.Pixels[At(16,30)]==0&&e.Auto()>0&&e.Pixels[At(16,30)]==254,"室内默认切片漏掉低位地板，或稀疏缓坡未清理");
+        for(int y=15;y<=45;y++){
+            Check(e.Pixels[At(32,y)]==0,"误擦连续低挡板");
+            Check(e.Pixels[At(55,y)]==0,"误擦台阶上沿");
+        }
+        Console.WriteLine("PASS 室内低位切片、稀疏缓坡、连续挡板和台阶上沿");
     }
     static void P2andBinary() {
         Text(Name("tiny.pgm"),"P2\n# P2\n3 2\n255\n0 254 129\n255 250 50\n");
@@ -545,7 +569,7 @@ class Behavior {
         Directory.CreateDirectory("validation");
         try {
             Application.EnableVisualStyles();
-            Scene();Indoor();P2andBinary();Slices();HtmlPages();ExportBundle();EdgeEvidence();PassageTests.Synthetic();
+            Scene();Indoor();IndoorRamp();P2andBinary();Slices();HtmlPages();ExportBundle();EdgeEvidence();PassageTests.Synthetic();
             File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
             Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});
             return 0;

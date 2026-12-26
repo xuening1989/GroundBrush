@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 
 namespace GroundBrush {
 internal sealed class PathCheck {
@@ -14,6 +15,8 @@ internal sealed class PathCheck {
 internal sealed class Trip {
     internal readonly PathCheck Direct;
     internal PathCheck Route;
+    internal PathCheck Comparison;
+    internal int[] RangeGaps;
     internal readonly double Limit;
     internal Trip(PathCheck direct,double limit){Direct=direct;Limit=limit;}
     internal bool Within(double deviation)=>deviation<=Limit+1e-6;
@@ -120,6 +123,7 @@ internal sealed partial class Passage {
             x=a.X;y=a.Y;length=Length(a,b);dx=(b.X-x)/length;dy=(b.Y-y)/length;
         }
         double Along(double u,double v)=>Math.Max(0,Math.Min(length,(u-x)*dx+(v-y)*dy));
+        internal PointF Shift(PointF p,double d)=>new PointF((float)(p.X+dx*d),(float)(p.Y+dy*d));
         internal double Distance(double u,double v){
             double along=Along(u,v);
             return Norm(u-x-along*dx,v-y-along*dy);
@@ -131,6 +135,8 @@ internal sealed partial class Passage {
             return new PointF((float)(a+(p.X-a)*limit/d),(float)(b+(p.Y-b)*limit/d));
         }
     }
+    // 覆盖相邻采样之间的平移和转向，预留半步的角点位移。
+    double Margin(double step,bool direct)=>.5*step*(direct?1:1+Car.Round/Car.Turn);
     PathCheck Inspect(PointF[] line,Segment axis,bool direct) {
         var q=new PathCheck{Line=line};
         int last=line.Length-1;
@@ -146,13 +152,74 @@ internal sealed partial class Passage {
                 double curvature=2*Math.Abs((double)(p.X-a.X)*(b.Y-p.Y)-(double)(p.Y-a.Y)*(b.X-p.X))/denom;
                 q.Curvature=Math.Max(q.Curvature,curvature);
             }
-            // 覆盖相邻采样之间的平移和转向，预留半步的角点位移。
-            double margin=.5*r*Math.Max(Length(a,p),Length(b,p))*(direct?1:1+Car.Round/Car.Turn);
+            double margin=Margin(r*Math.Max(Length(a,p),Length(b,p)),direct);
             Sweep(q,p,(b.X-a.X)/span,(b.Y-a.Y)/span,margin);
         }
         return q;
     }
-    internal Trip Check(int start,int end) {
+    // 仅在原折线没有满足净空的解时，复用同一次搜索的点。引导点仍须经完整平滑和扫掠。
+    List<PointF> AlignPassage(List<PointF> cells,Segment axis,double spacing) {
+        int last=cells.Count-1,tail=last;
+        double diameter=2*Car.Round/r;
+        double narrow=Car.Round+Math.Max(0,Vehicle.Clearance-Car.Padding);
+        double Gap(int i)=>Field.Dist[Cell(cells[i])];
+        if(Gap(last)<narrow){
+            // 从车身外接直径的 1～8 倍内寻找提前转向的位置。只取可行集合中的实际点。
+            var entries=new List<int>();
+            bool buffered=false;
+            for(int i=last-1;i>0;i--){
+                double d=Length(cells[i],cells[last]);
+                if(d<diameter)continue;
+                if(d>8*diameter)break;
+                var q=new PathCheck();
+                Sweep(q,cells[last],(cells[last].X-cells[i].X)/d,(cells[last].Y-cells[i].Y)/d,Margin(spacing,false));
+                if(!q.Clear||buffered&&!q.Buffer)continue;
+                if(q.Buffer&&!buffered){entries.Clear();buffered=true;}
+                entries.Add(i);
+            }
+            if(entries.Count>0)tail=entries[entries.Count/2];
+        }
+        // 窄口处的锯齿会让车角贴墙。取最窄处半格内的均值，沿通行方向预留前后直段。
+        var line=new List<PointF>();
+        int first=0;
+        for(int i=0;i<tail;){
+            if(Gap(i)>=narrow){i++;continue;}
+            int left=i;
+            double min=Gap(i);
+            while(i<tail&&Gap(i)<narrow){min=Math.Min(min,Gap(i));i++;}
+            if(left==0||i==tail)continue;
+            double x=0,y=0;
+            int n=0;
+            for(int j=left;j<i;j++)if(Gap(j)<=min+.5*r){x+=cells[j].X;y+=cells[j].Y;n++;}
+            var mid=new PointF((float)(x/n),(float)(y/n));
+            double reach=1.5*diameter;
+            if(Length(mid,cells[first])<=reach||Length(mid,cells[tail])<=reach)continue;
+            while(left>first&&Length(cells[left-1],mid)<reach)left--;
+            while(i<tail&&Length(cells[i],mid)<reach)i++;
+            for(int j=first;j<left;j++)line.Add(cells[j]);
+            line.Add(axis.Shift(mid,-diameter));
+            line.Add(axis.Shift(mid,diameter));
+            first=i;
+        }
+        if(first==0&&tail==last)return null;
+        for(int j=first;j<=tail;j++)line.Add(cells[j]);
+        if(tail<last)line.Add(cells[last]);
+        return line;
+    }
+    internal Trip Check(int start,int end,bool explainRange=false) {
+        var trip=Plan(start,end,false);
+        if(!explainRange||Range==null||trip.Route!=null||Field.Label[start]<=0||Field.Label[end]<=0)return trip;
+        // 只对照相同端点、相同侧移带内的车心采样。对照线不参与正式通路判定。
+        var other=new Passage(Map,Pixels,null,Car).Plan(start,end,true);
+        if(!other.InBand)return trip;
+        var gaps=other.Route.Line.Select(Cell).Where(k=>Range[k]==0).Distinct().ToArray();
+        if(gaps.Length>0){
+            trip.Comparison=other.Route;
+            trip.RangeGaps=gaps;
+        }
+        return trip;
+    }
+    Trip Plan(int start,int end,bool bandOnly) {
         if(start<0||end<0||start>=Pixels.Length||end>=Pixels.Length||start==end)
             throw new ArgumentException("请在图内选择不同的起点和终点。");
         double spacing=Math.Min(.012,r*.30);
@@ -166,12 +233,17 @@ internal sealed partial class Passage {
         if(Field.Label[start]<=0||Field.Label[start]!=Field.Label[end])return result;
         // 直线可走但较近时只在限宽内寻找更宽松的替代线。
         if(Car.Offset>0)TryRoute(true);
-        if(result.Route==null)TryRoute(false);
+        if(!bandOnly&&result.Route==null)TryRoute(false);
         return result;
 
         void TryRoute(bool limited){
             var cells=Search(start,end,axis,limited);
             if(cells==null)return;
+            if(Fit(cells,limited))return;
+            var aligned=AlignPassage(cells,axis,spacing);
+            if(aligned!=null)Fit(aligned,limited);
+        }
+        bool Fit(List<PointF> cells,bool limited){
             var samples=Resample(cells,spacing);
             foreach(double sigma in new[]{.47,.34,.26,.20,.56}) {
                 var trial=Inspect(Smooth(samples,sigma,spacing),axis,false);
@@ -188,8 +260,9 @@ internal sealed partial class Passage {
                         adjusted.Deviation<trial.Deviation&&adjusted.Length<=trial.Length)
                         result.Route=adjusted;
                 }
-                return;
+                return true;
             }
+            return false;
         }
     }
     // A* 在限宽带的外接矩形内分配工作区。欧氏距离是路径开销的下界。

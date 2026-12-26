@@ -6,8 +6,14 @@ using System.Text;
 namespace GroundBrush {
 public sealed class RoadFile {
     public string FileName { get; private set; }
-    public string Origin { get; private set; }
-    public bool Imported { get; private set; }
+    enum Source { Generated, Existing, Imported, Edited, Saved }
+    Source source;
+    public string Origin=>source switch {
+        Source.Generated=>"自动生成",Source.Existing=>"已有范围",Source.Imported=>"已导入",
+        Source.Edited=>"手改范围",Source.Saved=>"已保存",_=>throw new InvalidOperationException()
+    };
+    public bool Imported=>source==Source.Imported;
+    internal bool Automatic=>source==Source.Generated||source==Source.Existing;
     readonly Analysis data;
     readonly string mark;
     const string Prefix="# GroundBrushROI 2 ";
@@ -59,15 +65,15 @@ public sealed class RoadFile {
             if(tag.StartsWith(Prefix,StringComparison.Ordinal)&&!file.Matches(tag))
                 throw new InvalidDataException("该范围的地图、坐标或点云与当前输入不同。请打开对应地图或重新生成范围。");
             a.SetRange(file.Read(imported));
-            file.Imported=true;file.Origin="已导入";
+            file.source=Source.Imported;
         } else if(File.Exists(file.FileName)) {
             string tag=Tag(file.FileName);
             if(!file.Matches(tag))throw new InvalidDataException("同名范围文件不匹配，未覆盖。请保留并改名后重新打开。");
             if(tag.EndsWith(" manual",StringComparison.Ordinal)){
                 a.SetRange(file.Read(file.FileName));
-                file.Origin="手改范围";
+                file.source=Source.Edited;
             }else if(tag==file.AutoTag&&file.Read(file.FileName).SequenceEqual(a.Generated)){
-                file.Origin="已有范围";
+                file.source=Source.Existing;
             }else if(tag==file.mark+" auto"||tag==file.mark+" indoor auto"){
                 // 车身变化可能改变补清结果。只刷新自动范围，保留手改和显式导入。
                 file.Save(false,tag);
@@ -90,7 +96,7 @@ public sealed class RoadFile {
                 if(!Matches(old)||(!edited&&old!=previousTag))throw new IOException("道路范围文件已变化，请重新打开核对。");
                 File.Replace(tmp,FileName,null);
             }else File.Move(tmp,FileName);
-            Imported=false;Origin=edited?"已保存":"自动生成";
+            source=edited?Source.Saved:Source.Generated;
         } finally {if(File.Exists(tmp))File.Delete(tmp);}
     }
 }
