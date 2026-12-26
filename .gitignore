@@ -1,0 +1,36 @@
+# 按场地生成的输入、输出和调试数据
+/map/
+/output/
+/roi/
+/html/
+/input/
+/validation/
+/work/
+*.pcd
+*.pgm
+*.npz
+*.npy
+*.html
+!/src/viewer/viewer.html
+*.yaml
+!/config/pcd2pgm - 手持室内.yaml
+!/config/pcd2pgm - 手持室外.yaml
+*.yml
+
+# 本地构建和工作区
+/dist/
+/bin/
+/obj/
+*.zip
+*.exe
+*.dll
+*.pdb
+*.tmp
+*.log
+*.error-*.txt
+.vs/
+.vscode/
+.env
+.env.*
+Thumbs.db
+.DS_Store

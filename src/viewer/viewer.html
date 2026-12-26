@@ -1,0 +1,175 @@
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>@@NAME@@ · 三维点云 | GroundBrush</title>
+<style>
+@@STYLE@@
+</style>
+</head>
+<body>
+<script>
+const data=@@MANIFEST@@;
+const cfg=new URLSearchParams(location.search);
+new URLSearchParams(location.hash.slice(1)).forEach((v,k)=>cfg.set(k,v));
+const embedded=cfg.has("embed")?cfg.get("embed")!=="0":window.self!==window.top;
+document.body.classList.toggle("embedded",embedded);
+</script>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true"><defs>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.4"/><path d="M9.3 9a2.8 2.8 0 1 1 4.8 2.1c-1 1-2.1 1-2.1 3M12 17h.01"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24"><path d="M7 6l-6 6 6 6M17 6l6 6-6 6M14 4l-4 16"/></symbol>
+<symbol id="i-camera" viewBox="0 0 24 24"><path d="M5 7H3a1.5 1.5 0 0 0-1.5 1.5V19A1.5 1.5 0 0 0 3 20.5H21a1.5 1.5 0 0 0 1.5-1.5V8.5A1.5 1.5 0 0 0 21 7h-3l-2-3H8L6 7Z"/><circle cx="12" cy="13" r="4"/></symbol>
+<symbol id="i-full" viewBox="0 0 24 24"><path d="M3 9V4a1 1 0 0 1 1-1h5M15 3h5a1 1 0 0 1 1 1v5M21 15v5a1 1 0 0 1-1 1h-5M9 21H4a1 1 0 0 1-1-1v-5"/></symbol>
+<symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 3v 6H3M21 9h-6V3M15 21v-6h6M3 15h6v 6"/></symbol>
+<symbol id="i-panel" viewBox="0 0 24 24"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><path d="M14.5 4v16M18 8h.4M18 11h.4"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M2.5 6.5h4m5 0h10M2.5 17.5h10m5 0h4"/><circle cx="9" cy="6.5" r="2.5"/><circle cx="15" cy="17.5" r="2.5"/></symbol>
+<symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5m-9 5L3 7m9 5v10"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.5v15c0 1 1.1 1.3 1.8.9L20 12.9c.8-.5.8-1.3 0-1.8L7.8 3.6C7.1 3.2 6 3.5 6 4.5z" fill="currentColor" stroke-width="0"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4Z" fill="currentColor" stroke-width="0"/></symbol>
+<symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M2 12h20"/></symbol>
+<symbol id="i-ruler" viewBox="0 0 24 24"><path d="M2 15.5 15.5 2 22 8.5 8.5 22ZM6 12l3 3M9 9l2 2M12 6l3 3"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v 6M3 15v 6h6m6 0h6v-6M8 12h8m-4-4v8"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+<symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1.4 7M3 4v 6h6"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></symbol>
+</defs></svg>
+<header>
+  <div class="brand"><svg class="logo" viewBox="0 0 34 34"><path fill="currentColor" d="M17 1 33 9.2 17 17.5 1 9.2Z"/><path d="m2 16 15 7.8L32 16M2 23l15 7.8L32 23" stroke="currentColor" stroke-width="3" fill="none" stroke-linejoin="round"/></svg>GroundBrush</div>
+  <div class="line"></div><div class="subtitle">实测点云</div>
+  <nav>
+    <button id="help" data-i="help" aria-label="操作指南" title="操作指南 (?)"></button>
+    <button id="embed" data-i="code"><span>嵌入</span></button>
+    <button id="save" data-i="camera"><span>导出图片</span></button>
+    <div class="line"></div>
+    <button id="full" data-i="full" aria-label="全屏" title="全屏 (F)"></button>
+    <button id="showPanel" data-i="panel" aria-label="显示或隐藏设置" title="显示或隐藏设置 (H)"></button>
+  </nav>
+</header>
+<div id="workspace">
+ <main id="stage">
+  <canvas id="world" aria-label="可旋转缩放的三维点云"></canvas>
+  <canvas id="notes"></canvas>
+  <div id="place">
+    <div class="title"><h1>@@NAME@@</h1><span class="badge" id="sceneType"></span></div>
+    <div class="filename" id="filename"></div>
+  </div>
+  <div class="views glass" id="views">
+    <button data-view="iso" data-i="cube" title="三维旋转 (1)">三维旋转</button>
+    <button data-view="top" title="俯视 (2)">俯视</button>
+    <button data-view="front" title="正视 (3)">正视</button>
+    <button data-view="side" title="侧视 (4)">侧视</button>
+  </div>
+  <div class="embeddedBtns glass">
+    <button id="smallPanel" data-i="sliders" title="显示设置" aria-label="显示设置"></button>
+    <button id="smallFull" data-i="full" title="全屏" aria-label="全屏"></button>
+  </div>
+  <div id="readout" class="glass" hidden><div id="readValue"></div><button id="closeRead" aria-label="清除标注" data-i="x"></button></div>
+  <div id="colorKey">
+    <div id="keyName">高程 Z (m)</div>
+    <div id="gradient"></div>
+    <div class="ticks"><span id="keyLo"></span><span id="keyHi"></span></div>
+  </div>
+  <div id="compass"><canvas id="axis" width="208" height="184" aria-hidden="true"></canvas></div>
+  <div id="scaleBox"><i></i><span>10 m</span></div>
+  <div class="dock glass">
+   <button id="play" data-i="play" title="自动环绕 (空格)"><span>环绕</span></button>
+   <button id="scan" data-i="scan" title="扫描光带 (S)"><span>扫描</span></button>
+   <b></b>
+   <button id="ruler" data-i="ruler" title="选两个点测量三维直线距离 (M)" aria-label="测距"></button>
+   <button id="fit" data-i="fit" title="视角复位 (R)" aria-label="视角复位"></button>
+   <b class="zoom"></b>
+   <button class="zoom" id="out" data-i="minus" aria-label="缩小" title="缩小"></button>
+   <button class="zoom" id="zoomValue" title="按当前角度适配窗口">1.0×</button>
+   <button class="zoom" id="in" data-i="plus" aria-label="放大" title="放大"></button>
+   <button class="mobileViews" id="changeView" data-i="cube" title="切换视角" aria-label="切换视角"></button>
+  </div>
+  <div id="hint" role="status" hidden></div>
+  <div id="loader"><div class="spinner"></div><strong>载入实测点云</strong><small>@@NAME@@ · 融合真彩</small></div>
+ </main>
+ <div id="shade"></div>
+ <aside id="panel">
+  <div class="panelTitle">
+    <span data-i="sliders">显示设置</span>
+    <button id="reset" data-i="reset">重置</button>
+    <button id="hidePanel" data-i="x" aria-label="关闭设置"></button>
+  </div>
+  <div class="panelBody">
+   <section>
+    <div class="label">点云来源<span class="tag" id="voxel"></span></div>
+    <div class="segment" id="sources">
+     <button data-source="raw" title="原版 align 点云的全部实测点">原版点云</button>
+     <button data-source="loc" title="同目录配对的完整 loc 点云">定位点云</button>
+    </div>
+    <div id="pointText" class="note"></div>
+   </section>
+   <section>
+    <div class="label">着色模式</div>
+    <div id="colors" class="buttons">
+     <button data-color="rgb"><i class="rgb"></i>融合真彩</button>
+     <button data-color="height"><i class="height"></i>高程渐变</button>
+     <button data-color="intensity"><i class="intensity"></i>反射强度</button>
+     <button data-color="ice"><i class="ice"></i>冰蓝单色</button>
+    </div>
+    <div class="control"><label for="size">点径</label><input id="size" type="range" min="0.6" max="6" step=".1" value="1.8"><output id="sizeText" for="size"></output></div>
+    <div class="control"><label for="light">亮度</label><input id="light" type="range" min="35" max="190" step="1" value="100"><output id="lightText" for="light"></output></div>
+   </section>
+   <section>
+    <div class="label">高度裁切 <span class="rangeLabel" id="zLabel"></span></div>
+    <div id="hist" title="按地图坐标 Z 值统计点数。拖动两端改变可见范围">
+     <canvas id="bars"></canvas>
+     <div id="cutLine"></div>
+     <input type="range" id="low" step=".01" aria-label="最低 Z 值" min="-1" max="5"><input type="range" id="high" step=".01" aria-label="最高 Z 值" min="-1" max="5">
+    </div>
+    <div id="cuts" class="segment">
+     <button data-cut="all">全高度</button><button id="trim" data-cut="trim"></button><button id="slice" data-cut="slice"></button>
+    </div>
+   </section>
+   <section class="layers">
+    <div class="label" id="gridTitle">导航栅格 <span class="tag" id="gridInfo"></span></div>
+    <div id="maps" class="segment">
+     <button data-layer="none">关闭</button><button data-layer="both">叠加</button><button data-layer="only">仅栅格</button>
+    </div>
+    <div id="pgmNote" class="note" hidden></div>
+    <label class="switch">空间网格<input id="grid" type="checkbox"><span></span></label>
+    <label class="switch">轮廓增强<input id="outline" type="checkbox"><span></span></label>
+    <div class="switch" id="bg">背景<div><button class="navy" data-bg="navy" aria-label="深蓝色" title="深蓝色"></button><button class="black" data-bg="black" aria-label="纯黑" title="纯黑"></button><button class="white" data-bg="white" aria-label="浅色" title="浅色"></button></div></div>
+   </section>
+  </div>
+ </aside>
+</div>
+<footer>
+ <span class="statusDot"></span><span id="count"></span><span class="divider"></span><span id="span"></span>
+ <div class="guide"><span>左键旋转</span><span>右键平移</span><span>滚轮缩放</span><span>双击聚焦</span><span>单击查点</span></div>
+</footer>
+<dialog id="dialog">
+  <div class="dialogTop"><h2 id="dialogTitle"></h2><button id="close" data-i="x" aria-label="关闭"></button></div>
+  <div id="share">
+   <label>页面地址<input type="text" id="address" autocomplete="off" spellcheck="false"></label>
+   <div class="note">将这个 HTML 文件上传至支持 iframe 的网页空间，填写可访问的 HTTPS 地址。与宿主页放在同一目录时可直接用相对文件名。</div>
+   <div class="opts"><label><input type="checkbox" id="shareSpin">自动环绕</label><label><input type="checkbox" id="shareScan">扫描光带</label><label><input type="checkbox" id="pure" checked>自动隐藏界面</label></div>
+   <label>嵌入代码<textarea readonly id="code" rows="5" spellcheck="false"></textarea></label>
+   <div class="note">沿用当前视角、图层、裁切和配色。接收方可读取文件内的点云与地图数据，请确认分享范围。</div>
+   <button id="copy" class="primary" data-i="copy">复制嵌入代码</button>
+  </div>
+  <div id="helpText" hidden>
+   <dl>
+    <dt>左键拖动 / 单指</dt><dd>绕中心旋转</dd>
+    <dt>右键拖动 / 双指</dt><dd>平移视图</dd>
+    <dt>滚轮 / 双指缩放</dt><dd>以指针位置缩放</dd>
+    <dt>单击 / 双击</dt><dd>查点信息 / 聚焦</dd>
+    <dt>M 键 / 标尺</dt><dd>选两点估算三维直线距离</dd>
+    <dt>1 – 4 / R</dt><dd>切换视角 / 视角复位</dd>
+    <dt>空格 / S</dt><dd>环绕 / 扫描</dd>
+    <dt>H / F</dt><dd>设置面板 / 全屏</dd>
+   </dl>
+   <div class="note" id="helpData"></div>
+  </div>
+</dialog>
+<script>
+@@LOGIC@@
+</script>
+@@DATA@@
+</body></html>

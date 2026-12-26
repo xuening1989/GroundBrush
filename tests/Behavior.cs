@@ -1,0 +1,547 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Windows.Forms;
+using System.Diagnostics;
+using GroundBrush;
+
+class Behavior {
+    static readonly string Root=Path.Combine("work","test_"+Guid.NewGuid().ToString("N").Substring(0,8));
+    static void Check(bool b,string s){if(!b)throw new Exception(s);}
+    static void Fails(Action a) {
+        try {a();}
+        catch(IOException){return;}
+        catch(InvalidDataException){return;}
+        throw new Exception("预期拒绝但实际接受");
+    }
+    static void Text(string path,string text)=>File.WriteAllText(path,text,new UTF8Encoding(false));
+    static string Name(string stem)=>Path.Combine(Root,stem);
+    static void Scene() {
+        const int W=170,H=136;
+        var points=new List<string>();
+        var pixels=Enumerable.Repeat((byte)0,W*H).ToArray();
+        for(int v=0;v<H;v++)for(int u=0;u<W;u++) {
+            int i=v*W+u;
+            if(u<2||v<2||u>=W-2||v>=H-2){pixels[i]=205;continue;}
+            double x=(u+.5)*.08,y=(H-v-.5)*.08,z=.09*x-.03*y;
+            if(u==100&&v==89){pixels[i]=155;continue;}
+            if(u==100&&v==90)pixels[i]=159;
+            if(u==106&&v==80)continue;
+            if(v>=80&&v<96&&u>=33&&u<56)z+=.18;
+            if(u>=122&&u<162&&v>=72&&v<=122)z+=Math.Floor((u-122)/4.0)*.15;
+            void point(double h)=>points.Add(FormattableString.Invariant($"{x:F4} {y:F4} {h:F5}"));
+            if(u==24&&v==37){point(z+4);continue;}
+            point(z);point(z+.004);
+            if(u==85&&v>22&&v<102)for(int dz=1;dz<19;dz++)point(z+dz*.10);
+            if(u==55&&v==54)point(z+.08);
+            if(u==61&&v==57){point(z+.14);point(z+5);}
+            if(u==69&&v==64)point(z+1.8);
+            if(u>=21&&u<31&&v>=30&&v<40)point(z+4);
+        }
+        var path=Name("斜坡.pgm");
+        using(var s=File.Create(path)){
+            var bytes=Encoding.ASCII.GetBytes("P5\r\n# test\r\n170 136\r\n255\r\n");
+            s.Write(bytes,0,bytes.Length);s.Write(pixels,0,pixels.Length);
+        }
+        Text(Name("斜坡.yaml"),"image: 斜坡.pgm\nresolution: 0.08\norigin: [0, 0, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n");
+        Text(Name("斜坡.pcd"),"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        var input=Inputs.Parse(new[]{path});
+        var a=input.Analyze();
+        var e=new Editor(a);
+        int ground=40*W+40,top=32*W+26;
+        Check(a.Eligible(ground),"连续斜坡没有识别");
+        Check(a.Class[top]==Kind.High,"高处点投影分类错误");
+        int[] protectedSet={37*W+24,54*W+55,57*W+61,64*W+69,90*W+40,80*W+106,90*W+100,89*W+100,77*W+85};
+        foreach(int i in protectedSet)Check(!a.Eligible(i),"保护失效 "+i);
+        var shifted=File.ReadAllLines(Name("斜坡.pcd"));
+        for(int i=6;i<shifted.Length;i++){
+            var p=shifted[i].Split(' ');p[2]=(Map.Number(p[2])+1.0).ToString("F5",CultureInfo.InvariantCulture);
+            shifted[i]=string.Join(" ",p);
+        }
+        Text(Name("高程错误.pcd"),string.Join("\n",shifted));
+        Fails(()=>new Analysis(a.Map,input.Pcd,Name("高程错误.pcd")));
+        var before=e.Scan();
+        Check(before.Count>0,"未报告残留");
+        Check(File.Exists(a.Range.FileName)&&a.Generated.SequenceEqual(a.Allowed),"首次自动生成");
+        Check(input.Analyze().Allowed.SequenceEqual(a.Allowed),"忽略输入旁的未绑定范围文件");
+        string alt=Name("同名");Directory.CreateDirectory(alt);
+        string other=Path.Combine(alt,"斜坡.pgm");File.Copy(path,other);
+        using(var f=new FileStream(other,FileMode.Open,FileAccess.Write)){f.Position=f.Length-170*5-20;f.WriteByte(254);}
+        var otherMap=Inputs.Parse(new[]{other,input.Pcd,input.Yaml}).Analyze();
+        Check(otherMap.Range.FileName!=a.Range.FileName,"同名同尺寸不同场地复用了同一 ROI");
+        Fails(()=>Inputs.Parse(new[]{other,input.Pcd,input.Yaml,a.Range.FileName}).Analyze());
+        e.High=false;
+        int n=e.Auto();
+        Check(n>W*H*.45&&e.Pixels[ground]==254&&e.Pixels[top]==0,"自动清理或树冠开关失效");
+        Check(e.Pixels[80*W+137]==0,"阶梯被擦");
+        foreach(int i in protectedSet)Check(e.Pixels[i]==pixels[i],"误擦 "+i);
+        e.High=true;Check(e.Auto(true)>70&&e.Pixels[top]==254,"树冠清理");
+        e.History(false);Check(e.Pixels[top]==0,"撤销树冠");
+        e.History(false);Check(e.Pixels.SequenceEqual(pixels)&&!e.Dirty,"撤销清理");
+        e.History(true);Check(e.Changed==n,"重做");
+        e.Stroke(new Point(55,54),new Point(55,54),Tool.Erase,1);e.Commit();
+        Check(e.Pixels[54*W+55]==254&&e.Manual>0,"人工覆盖");
+        e.Stroke(new Point(55,54),new Point(55,54),Tool.Restore,1);e.Commit();
+        Check(e.Pixels[54*W+55]==0,"恢复画笔");
+        var prior=e.Pixels[ground];
+        Check(prior==254,"测试锚点缺失");
+        e.Stroke(new Point(40,40),new Point(40,40),Tool.Exclude,1);e.Commit();
+        Check(e.Pixels[ground]==0&&!a.Eligible(ground),"排除范围没有恢复栅格");
+        e.History(false);Check(e.Pixels[ground]==prior&&a.Eligible(ground)&&!e.ScopeDirty,"范围和栅格撤销不一致");
+        e.History(true);Check(e.Pixels[ground]==0&&!a.Eligible(ground),"范围与地图重做");
+        e.History(false);
+        e.Save(Name("测试 输出.pgm"));
+        var saved=Map.Load(Name("测试 输出.pgm"));
+        Check(saved.Pixels.SequenceEqual(e.Pixels)&&saved.X==0&&saved.Resolution==.08,"保存回读");
+        Fails(()=>e.Save(path));Fails(()=>e.Save(Name("测试 输出.pgm")));
+        Check(Map.Load(path).Pixels.SequenceEqual(pixels),"原文件变化");
+        Text(Name("错.yaml"),a.Map.Text.Replace("[0, 0, 0]","[1000, 5000, 0]"));
+        Fails(()=>new Analysis(Map.Load(path,Name("错.yaml")),input.Pcd));
+        Text(Name("坏.pgm"),"P5\n20 25\n255\nbad");
+        Fails(()=>Map.Load(Name("坏.pgm"),input.Yaml));
+        Text(Name("坏.pcd"),"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 42\nDATA binary_compressed\nbroken file");
+        Fails(()=>Cloud.Load(Name("坏.pcd")));
+        var roi=Name("斜坡.roi.pgm");
+        var permit=new byte[W*H];permit[top]=255;
+        File.WriteAllBytes(roi,Encoding.ASCII.GetBytes("P5\n170 136\n255\n").Concat(permit).ToArray());
+        var restricted=new Editor(Inputs.Parse(new[]{path,roi}).Analyze());
+        Check(restricted.Auto()==1&&restricted.Pixels[top]==254,"道路范围内清除");
+        restricted.Stroke(new Point(40,40),new Point(40,40),Tool.Erase,3);
+        Check(restricted.Commit()==0&&restricted.Pixels[ground]==0,"强制笔越界");
+        restricted.History(false);Check(restricted.Pixels.SequenceEqual(pixels),"道路范围与撤销");
+        Fails(()=>e.Save(Name("不可用.roi.pgm")));
+        Text(Name("尺寸错误.roi.pgm"),"P2\n2 1\n255\n0 255");
+        Fails(()=>Inputs.Parse(new[]{path,Name("尺寸错误.roi.pgm")}).Analyze());
+        Console.WriteLine("PASS 道路范围、强制笔边界、撤销和尺寸错误");
+        Console.WriteLine("PASS 斜坡、薄杆、80 mm、低枝、树冠、缺观测、墙、台阶、灰格、人工编辑、重做、保护与保存");
+    }
+    static void Indoor() {
+        const int w=144,h=100;
+        int K(int x,int y)=>y*w+x;
+        var points=new List<string>();
+        var pixels=Enumerable.Repeat((byte)254,w*h).ToArray();
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int i=K(x,y);
+            void Add(double z)=>points.Add(FormattableString.Invariant($"{(x+.5)*.02:F3} {(h-y-.5)*.02:F3} {z:F3}"));
+            void Obstacle(double z){pixels[i]=0;Add(z);}
+            // 只缺一格，平移能提高覆盖率，却会让整面墙投到相邻白格。
+            if(i==K(70,76)){pixels[i]=0;continue;}
+            if(i==K(90,76)){Obstacle(3.44);continue;}
+            Add(0);Add(.004);Add(3.44);
+            if(i==K(25,25)){Obstacle(1.12);Obstacle(1.14);}
+            if(i==K(56,25)||i==K(59,25))Obstacle(1.15);
+            if(i==K(92,25)){Obstacle(.7);Obstacle(1.5);}
+            if(i==K(25,55))Obstacle(.08);
+            if(i==K(55,55))Obstacle(2.82);
+            if(i==K(90,55))pixels[i]=0;
+            if(i==K(25,77))pixels[i]=155;
+            if(x==118&&y>=20&&y<=84)for(int j=1;j<=9;j++)Obstacle(j*.2);
+        }
+        string path=Name("室内.pgm");
+        File.WriteAllBytes(path,Encoding.ASCII.GetBytes($"P5\n{w} {h}\n255\n").Concat(pixels).ToArray());
+        Text(Name("室内.yaml"),"image: 室内.pgm\nresolution: 0.02\norigin: [0, 0, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n");
+        Text(Name("室内.pcd"),"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        var input=Inputs.Parse(new[]{path});
+        var a=input.Analyze();
+        var e=new Editor(a);
+        Check(a.Hits==a.Map.Occupied-1&&a.ShiftX==0&&a.ShiftY==0,"为了单个缺测格移动了室内投影");
+        Check(a.Indoor&&a.Class[K(25,25)]==Kind.Isolated&&a.Class[K(90,55)]==Kind.High,$"地板和顶面未正确分离 {a.Summary} {a.Indoor} {a.Class[K(25,25)]} {a.Class[K(90,55)]}");
+        var expected=(byte[])pixels.Clone();
+        expected[K(25,25)]=254;
+        e.High=false;
+        Check(e.Auto()==1&&e.Pixels.SequenceEqual(expected),"孤点清理误改低障碍、细杆、墙、空洞、灰格或投影");
+        expected[K(90,55)]=254;
+        e.High=true;
+        Check(e.Auto()==1&&e.Pixels.SequenceEqual(expected),"净空不足或混合高度被清除");
+        string roi=a.Range.FileName;
+        var old=File.ReadAllBytes(roi);
+        string tag=Encoding.ASCII.GetString(old,0,old.Length-pixels.Length).Replace(" indoor auto"," auto");
+        File.WriteAllBytes(roi,Encoding.ASCII.GetBytes(tag).Concat(new byte[pixels.Length]).ToArray());
+        a=input.Analyze();
+        Check(a.Allowed.SequenceEqual(a.Generated)&&a.RoadCells>0,"沿用了室外自动范围");
+        a.SetRange(new byte[pixels.Length]);a.Range.Save(true);
+        a=input.Analyze();e=new Editor(a);
+        Check(a.RoadCells==0&&e.Auto()==0,"手动范围未保留");
+        var pair=e.Scan().Single(g=>g.Count==2);
+        Check(e.ClearGroup(pair)==2&&e.Pixels[K(56,25)]==254&&e.Pixels[K(59,25)]==254,"组清理越界或漏格");
+        e.History(false);Check(e.Pixels.SequenceEqual(pixels),"组清理未完整撤销");
+        e.History(true);Check(e.Changed==2&&e.Manual==2,"组清理重做错误");
+        var q=new Point(25,25);
+        e.Stroke(q,q,Tool.Smart,0);Check(e.Commit()==1,"室内智能画笔被范围拦截");
+        var wall=new Point(118,42);
+        e.Box(wall,wall);Check(e.Commit()==0,"框选误擦墙");
+        e.Stroke(wall,wall,Tool.Erase,0);Check(e.Commit()==1&&e.Pixels[K(118,42)]==254,"室内强制擦除被范围拦截");
+        e.Stroke(wall,wall,Tool.Restore,0);Check(e.Commit()==1&&e.Pixels[K(118,42)]==0&&a.RoadCells==0&&!e.ScopeDirty,"范围外恢复失败或修改了范围");
+        var explicitMap=Map.Load(path,null,SliceSettings.SceneMark+"outdoor\n"+a.Map.Text);
+        Check(!new Analysis(explicitMap,input.Pcd).Indoor,"显式室外选择被覆盖");
+        Console.WriteLine("PASS 室内孤点、障碍保护、范围迁移、手动组清理和恢复");
+    }
+    static void P2andBinary() {
+        Text(Name("tiny.pgm"),"P2\n# P2\n3 2\n255\n0 254 129\n255 250 50\n");
+        var map=Map.Load(Name("tiny.pgm"),null,"resolution: 0.05\norigin: [-2, -3, 0]\nnegate: 1\nfree_thresh: 0.25\noccupied_thresh: 0.65\n");
+        Check(map.Occupied==3&&map.IsFree(0)&&!map.IsOccupied(129),"PGM P2 / negate");
+        using(var bw=new BinaryWriter(File.Create(Name("tiny.pcd")))){
+            bw.Write(Encoding.ASCII.GetBytes("FIELDS rgba z y x\nSIZE 4 4 4 4\nTYPE U F F F\nPOINTS 1\nDATA binary\n"));
+            bw.Write(0xff998877u);bw.Write(2.4f);bw.Write(10f);bw.Write(1f);
+        }
+        var pc=Cloud.Load(Name("tiny.pcd"));
+        Check(pc.Color[0]==0x998877&&pc.X[0]==1&&pc.Z[0]==2.4f,"binary PCD 字段顺序");
+        Console.WriteLine("PASS P2、反色、binary PCD");
+    }
+
+    static void ExportBundle() {
+        string folder=Path.GetFullPath(Path.Combine("map","新场地"));
+        Directory.CreateDirectory(folder);
+        string dense=Path.Combine(folder,"park_align.pcd"),loc=Path.Combine(folder,"park_align_loc.pcd");
+        File.Copy(Name("斜坡.pcd"),dense);
+        File.Copy(Name("tiny.pcd"),loc);
+        File.Copy(dense,Path.Combine(folder,"park_align_loc2.pcd"));
+        string input=Path.ChangeExtension(dense,".pgm");
+        File.Copy(Name("斜坡.pgm"),input);
+        File.Copy(Name("斜坡.yaml"),Path.ChangeExtension(input,".yaml"));
+        var a=Inputs.Parse(new[]{input}).Analyze();
+        var e=new Editor(a);
+        Check(e.Auto()>0,"导出前自动清理");
+        Directory.CreateDirectory(Map.OutputFolder);
+        string blocked=a.Map.NextOutput();
+        string oldCloud=Path.ChangeExtension(blocked,".pcd");
+        Text(oldCloud,"已有点云");
+        Fails(()=>e.Save(blocked));
+        Check(!File.Exists(blocked)&&!File.Exists(Path.ChangeExtension(blocked,".yaml"))&&
+            File.ReadAllText(oldCloud)=="已有点云"&&e.MapDirty,"同名 PCD 被覆盖或产生半套文件");
+        string output=a.Map.NextOutput();
+        Check(output!=blocked,"未跳过 PCD 重名");
+        e.Save(output);
+        var file=Map.Load(output);
+        Check(file.Pixels.SequenceEqual(e.Pixels)&&file.Text.Contains("image: '"+Path.GetFileName(output)+"'")&&
+            File.ReadAllBytes(Path.ChangeExtension(output,".pcd")).SequenceEqual(File.ReadAllBytes(loc)),"三件套内容不符");
+        var again=Inputs.Parse(new[]{output});
+        Check(again.Pcd==dense,"误用输出的定位点云重新制图");
+        var p=new Point(55,54);
+        e.Stroke(p,p,Tool.Erase,0);Check(e.Commit()==1,"测试手动擦除");
+        string second=a.Map.NextOutput();
+        using(var locked=new FileStream(loc,FileMode.Open,FileAccess.Read,FileShare.None))Fails(()=>e.Save(second));
+        Check(e.MapDirty&&!Map.Taken(second,true)&&!Directory.EnumerateFiles(Map.OutputFolder,"*.tmp*").Any(),"复制失败未完整回退");
+        e.Save(second);
+        Check(!e.MapDirty&&Map.Load(second).Pixels.SequenceEqual(e.Pixels)&&
+            File.ReadAllBytes(Path.ChangeExtension(second,".pcd")).SequenceEqual(File.ReadAllBytes(loc)),"手改后重试三件套");
+        File.Copy(dense,loc,true);
+        Check(Inputs.Parse(new[]{output}).Pcd==null,"换场地后复用了同名旧制图点云");
+        File.Delete(loc);
+        var noLoc=new Editor(a);
+        var pgm=a.Map.NextOutput();
+        noLoc.Save(pgm);
+        Check(Map.Load(pgm).Pixels.SequenceEqual(a.Map.Pixels)&&!File.Exists(Path.ChangeExtension(pgm,".pcd")),
+            "缺少定位云时混用了原云或 loc2");
+        Console.WriteLine("PASS 同名三件套、原云重开、手动编辑、重名、复制回退和缺少定位云");
+    }
+    static void EdgeEvidence() {
+        // 在同一段墙旁放置黄色标线、植被、悬空回波、台阶与单次回波，核对窄边界。
+        const int w=144,h=120;
+        var points=new List<string>();
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            if(x==69&&y==40)continue;
+            double z=x==69&&y==80?-.16:0;
+            int rgb=x>=70&&x<=71&&y>=12&&y<=106?(y>=46&&y<=52?0x438725:0xb18c55):0x999999;
+            void point(double dz)=>points.Add(FormattableString.Invariant($"{(x+.5)*.08:F4} {(h-y-.5)*.08:F4} {dz:F4} {rgb}"));
+            if(x==70&&y==60){point(4.1);continue;}
+            point(z);
+            if(x!=70||y!=40)point(z+.002);
+            if(x==72&&y>=16&&y<=104)point(1.6);
+            if(x==70&&y==70)point(.08);
+            if(x==70&&y==90){point(.12);point(4.4);}
+        }
+        string pcd=Name("路边.pcd");
+        Text(pcd,"FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nCOUNT 1 1 1 1\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        var map=new Map{W=w,H=h,Resolution=.08,Pixels=new byte[w*h],Free=.25,Occ=.65,Occupied=w*h,
+            FileName=Path.GetFullPath(Name("路边.pgm")),Text="resolution: 0.08\norigin: [0, 0, 0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n"};
+        var a=new Analysis(map,pcd);
+        a.Range=RoadFile.Open(a,null);
+        var e=new Editor(a);e.Auto();
+        int at(int x,int y)=>y*w+x;
+        Check(e.Pixels[at(70,31)]==254&&e.Pixels[at(71,31)]==254,"贴地标线被误作植被");
+        for(int y=16;y<=104;y++)Check(e.Pixels[at(72,y)]==0,"标线旁墙体误擦");
+        foreach(int y in new[]{40,49,60,70,78,80,90})
+            Check(e.Pixels[at(70,y)]==0,"路边保护失效，行 "+y);
+        Check(e.Pixels[at(69,40)]==0&&e.Pixels[at(69,80)]==0,"缺测或台阶被清掉");
+        var p=new Point(70,31);
+        e.Stroke(p,p,Tool.Exclude,1);e.Commit();e.SaveRoad();
+        var reopen=new Analysis(map,pcd);
+        reopen.Range=RoadFile.Open(reopen,null);
+        var restored=new Editor(reopen);restored.Auto();
+        Check(restored.Pixels[at(70,31)]==0&&restored.Pixels[at(70,20)]==254,"重开后手工排除失效");
+        Console.WriteLine("PASS 黄色标线、墙边、疑似植被、缺测及孤立回波、台阶落差、8 cm 障碍、手改重开");
+    }
+    static void HtmlPages(){
+        string name="彩色 & 样例_align";
+        string source=Name(name+".pcd"),loc=Name(name+"_loc.pcd");
+        // 不依赖地图或 loc。取非整厘米坐标，防止直接取整或窄整数溢出。
+        string points="FIELDS x y z rgb intensity\nSIZE 4 4 4 4 4\nTYPE F F F U F\nPOINTS 2\nDATA ascii\n"+
+            "423.003 2 0 16711680 11\n-1 -4.7 3 258 23\n";
+        Text(source,points);
+        string page=HtmlExport.Save(source);
+        string original=File.ReadAllText(page,Encoding.UTF8);
+        Check(Path.GetFileName(page)==name+".html"&&Path.GetDirectoryName(page)==HtmlExport.Folder,"原云同名展示文件");
+        var payload=original.Split(new[]{"id=\"bin-raw0\">"},StringSplitOptions.None)[1].Split('<')[0];
+        using(var input=new MemoryStream(Convert.FromBase64String(payload)))
+        using(var zip=new System.IO.Compression.GZipStream(input,System.IO.Compression.CompressionMode.Decompress))
+        using(var decoded=new MemoryStream()){
+            zip.CopyTo(decoded);
+            var p=decoded.ToArray();
+            Check(p.Length==32,"应包含两个完整浮点坐标与颜色");
+            int x=0,r=0,g=0,b=0;
+            for(int i=0;i<2;i++){
+                for(int k=0;k<4;k++)x=unchecked(x+(p[i+k*6]<<(8*k)));
+                float xx=BitConverter.ToSingle(BitConverter.GetBytes(x),0);
+                int color=((r+=p[24+i])&255)<<16|((g+=p[26+i])&255)<<8|((b+=p[28+i])&255);
+                Check(xx==423.003f&&color==16711680&&p[30+i]==11||xx==-1&&color==258&&p[30+i]==23,"XYZ 与 RGB、强度必须保持配对");
+            }
+        }
+        File.Copy(source,loc);
+        Check(HtmlExport.Save(loc)==page&&Directory.GetFiles(HtmlExport.Folder,"*.html").Length==1,"loc 应解析到原云，重复生成不新增副本");
+        var good=File.ReadAllBytes(page);
+        File.Copy(Name("斜坡.pcd"),source,true);
+        Fails(()=>HtmlExport.Save(source));
+        Check(good.SequenceEqual(File.ReadAllBytes(page))&&!Directory.EnumerateFiles(HtmlExport.Folder,"*.tmp").Any(),"缺少真彩时保留上一份完整展示");
+        Text(page,"用户页面");Text(source,points);
+        Fails(()=>HtmlExport.Save(source));
+        Check(File.ReadAllText(page)=="用户页面","不得覆盖其他同名 HTML");
+        Console.WriteLine("PASS HTML 独立生成、点色对应、原云匹配、刷新和失败保留");
+    }
+    static void Slices() {
+        var indoor=SliceSettings.Parse(SliceSettings.Template(0));
+        var outdoor=SliceSettings.Parse(SliceSettings.Template(1));
+        var pairDir=Path.Combine(Root,"点云");
+        Directory.CreateDirectory(pairDir);
+        string dense=Path.GetFullPath(Path.Combine(pairDir,"实验_align.pcd")),loc=dense.Replace(".pcd","_loc.pcd");
+        File.Copy(Name("斜坡.pcd"),dense);File.Copy(dense,loc);
+        Text(Path.Combine(pairDir,"实验_crop.pcd"),"平台");
+        Text(dense.Replace(".pcd","_loc2.pcd"),"备用");
+        var files=SlicePair.Open(pairDir);
+        Check(files.Preferred==dense&&SlicePair.Open(loc).Preferred==dense&&Inputs.Parse(new[]{pairDir}).Pgm==null,"目录配对或候选过滤");
+        Check(!SlicePair.Open(dense,true).Both,"单云选择");
+        var samples=new Cloud{X=new float[120],Y=new float[120],Z=Enumerable.Range(0,120)
+            .Select(i=>i<60?4f:i<100?5.2f:7.3f).ToArray()};
+        var elevated=SliceAdvice.Estimate(samples);
+        Check(elevated.Preset==0&&Math.Abs(elevated.Suggest().Low-indoor.Low-4)<1e-6,"室内高程修正");
+        for(int i=0;i<120;i++)samples.Z[i]=i*.2f;
+        Check(SliceAdvice.Estimate(samples).Preset==1,"宽高程室外识别");
+
+        var tiny=new Cloud{X=new[]{-44.45f,-44.3f,-42f,-41.5f,0f,1f},
+            Y=new[]{-1f,-.86f,0f,0f,1f,2f},Z=new[]{1f,1f,1f,1f,-2f,2f}};
+        var p=new SliceSettings{Low=1,High=1.5,Radius=.5,Neighbors=1,Resolution=.08};
+        var cut=Slicer.Cut(tiny,p);
+        Check(cut.HeightPoints==4&&cut.Kept==2&&cut.Map.W==2&&cut.Map.H==2&&
+            cut.Map.Pixels.SequenceEqual(new byte[]{254,0,0,254}),"半径边界、自身排除、高度下界和上下翻转");
+        var destination=Path.ChangeExtension(dense,".pgm");
+        var input=Slicer.SaveInitial(cut,dense,destination,false);
+        var reopened=Map.Load(input.Pgm);
+        Check(reopened.X==tiny.X[0]&&reopened.Pixels.SequenceEqual(cut.Map.Pixels)&&
+            reopened.Text.Contains("image: '实验_align.pgm'"),"初版 PGM 和原点精度");
+        Fails(()=>Slicer.SaveInitial(cut,dense,destination,false));
+        var matched=Inputs.Parse(new[]{loc,input.Pgm,dense,input.Yaml});
+        Check(matched.Pcd==dense&&matched.Detail==null,"原云制图重开不能把 loc 当作密集点云");
+        var locMap=Path.ChangeExtension(loc,".pgm");
+        File.Copy(destination,locMap);
+        Check(Inputs.Parse(new[]{pairDir}).Pcd==dense&&Inputs.Parse(new[]{locMap}).Pcd==loc,
+            "同一组双图优先原云，仍可单独选择定位云原图");
+        File.Copy(destination,Path.Combine(pairDir,"不同场地.pgm"));
+        Fails(()=>Inputs.Parse(new[]{pairDir}));
+        p.Negative=true;p.Neighbors=0;
+        Check(Slicer.Cut(tiny,p).Kept==2,"反选高度与不做半径过滤");
+        p.Negative=false;p.Low=4;p.High=6;
+        Fails(()=>Slicer.Cut(tiny,p));Fails(()=>SliceSettings.Parse(reopened.Text));
+        p.Low=.5;p.High=1.5;p.Pose=new[]{1.0,2,0,0,0,Math.PI/2};
+        p=SliceSettings.Parse(p.Yaml());
+        var rotated=Slicer.Cut(tiny,p);
+        string turn=Name("旋转.pgm");
+        Slicer.SaveInitial(rotated,dense,turn,false);
+        var pose=Map.Load(turn).SensorPose;
+        var projected=SliceSettings.Aligned(tiny,pose);
+        Check(Math.Abs(projected.X[1]+2.86)<1e-4&&Math.Abs(projected.Y[1]-45.3)<1e-4&&tiny.X[1]==-44.3f,
+            "非零坐标变换回读");
+        Console.WriteLine("PASS 切图参数、自动选源、楼层高程、半径和高度、地图方向、非零位姿、配套回读与防覆盖");
+
+        using(var f=new SliceForm(loc,false){Opacity=0,ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-3500,0)}){
+            f.Show();Application.DoEvents();
+            var select=f.Controls.OfType<ComboBox>().Single(c=>c.Items.Count==4);
+            var button=f.Controls.OfType<Button>().Single(b=>b.Text=="仅存初版");
+            void WaitReady(){
+                var sw=Stopwatch.StartNew();
+                while(!button.Enabled&&sw.ElapsedMilliseconds<15000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                Check(button.Enabled,"切图窗口预览超时");
+            }
+            WaitReady();
+            select.SelectedIndex=2;WaitReady();
+            using(var shot=new Bitmap(f.Width,f.Height))f.DrawToBitmap(shot,new Rectangle(Point.Empty,shot.Size));
+            var expected=Slicer.Cut(Cloud.Load(dense),outdoor);
+            var source=f.Controls.OfType<ComboBox>().Single(c=>c.Items.Count==3);
+            source.SelectedIndex=2;WaitReady();
+            Check(f.Controls.OfType<Label>().Any(l=>l.Text.StartsWith(Path.GetFileName(loc))),"手动切回定位点云");
+            source.SelectedIndex=0;WaitReady();
+            button.PerformClick();Application.DoEvents();
+            Check(f.Result!=null&&f.SaveOnly&&!f.Optimize&&f.Result.Pcd==dense&&
+                Map.Load(f.Result.Pgm).Pixels.SequenceEqual(expected.Map.Pixels),"室外自动原云及仅存初版");
+            Check(Slicer.InitialPath(dense)!=f.Result.Pgm,"试切不覆盖原图");
+        }
+        Console.WriteLine("PASS 切图窗口加载、切换室外、重新预览和仅存初版");
+    }
+    static void Window(string[] files) {
+        using(var f=new MainForm(new string[0])) {
+            f.ClientSize=new Size(1440,900);
+            var handle=f.Handle;
+            void Invoke(string method,EventArgs e) {
+                typeof(MainForm).GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(f,new object[]{e});
+            }
+            float dpi=96;
+            void Draw(string path=null) {
+                using(var image=new Bitmap(f.ClientSize.Width,f.ClientSize.Height)) {
+                    image.SetResolution(dpi,dpi);
+                    using(var g=Graphics.FromImage(image))Invoke("OnPaint",new PaintEventArgs(g,f.ClientRectangle));
+                    if(path!=null)image.Save("validation/"+path+".png",ImageFormat.Png);
+                }
+            }
+            void Mouse(string ev,Point p,MouseButtons b=MouseButtons.Left,int wheel=0) {
+                Invoke("OnMouse"+ev,new MouseEventArgs(b,1,p.X,p.Y,wheel));
+            }
+            void Click(string name) {
+                Draw();var p=f.ButtonCenter(name);Mouse("Down",p);Mouse("Up",p);
+            }
+            void Swipe(Point a,Point b){
+                Mouse("Down",a); Mouse("Move",b);Mouse("Up",b);Draw();
+            }
+            Draw("welcome");
+            if(Path.GetFileName(files[0])=="斜坡.pgm") {
+                foreach(var ext in new[]{"pcd","pgm","yaml"})File.Copy(Name("斜坡."+ext),Path.Combine("map","斜坡."+ext));
+                Click("打开 map 中的地图");
+                var timer=Stopwatch.StartNew();
+                while(f.Ed==null&&timer.ElapsedMilliseconds<30000){Application.DoEvents();System.Threading.Thread.Sleep(15);}
+                Check(f.Ed!=null&&f.View==3&&f.Ed.A.RoadCells>0&&f.Ed.A.AutoCount>0,"首页打开三文件");
+                Check(Inputs.Parse(new[]{"map","--single"}).Single,"单点云目录解析");
+                Console.WriteLine("PASS 首页直开 map 三件套与单点云参数");
+            }
+            var previousEditor=f.Ed;
+            var obj=new DataObject(DataFormats.FileDrop,files);
+            var ev=new DragEventArgs(obj,0,10,10,DragDropEffects.Copy,DragDropEffects.None);
+            Invoke("OnDragEnter",ev);
+            Check(ev.Effect==DragDropEffects.Copy,"文件拖放未启用");
+            Invoke("OnDragDrop",ev);
+            var sw=Stopwatch.StartNew();
+            while(f.Ed==previousEditor&&sw.ElapsedMilliseconds<60000) {Application.DoEvents();System.Threading.Thread.Sleep(15);}
+            Check(f.Ed!=null&&f.Ed!=previousEditor,"地图加载");
+            var ed=f.Ed;
+            var a=ed.A;
+            Draw("overview");
+            Click("仅清高处投影");
+            Check(ed.Changed==a.HighCount&&ed.Changed>0,"仅清高处投影");
+            Click("撤销");Check(ed.Changed==0,"仅清高处后撤销");
+            Click("自动清地面");
+            Check(ed.Changed==a.AutoCount&&ed.Changed>0,"自动按钮");
+            Mouse("Move",new Point(5,5),MouseButtons.None);
+            Draw("clean");
+            var first=a.Map.NextOutput();
+            Check(Path.GetDirectoryName(first)==Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output"),
+                "保存位置不在 EXE 的 output 内");
+            Click("保存 PGM + YAML");
+            var firstYaml=Path.ChangeExtension(first,".yaml");
+            var savedMap=Map.Load(first);
+            Check(savedMap.Pixels.SequenceEqual(ed.Pixels)&&!ed.Dirty&&
+                savedMap.Text==a.Map.Text.Replace("image: 斜坡.pgm","image: '"+Path.GetFileName(first)+"'"),
+                "保存的栅格或 YAML 不一致");
+            string blocked=Path.ChangeExtension(a.Map.NextOutput(),".yaml");
+            using(var s=new FileStream(blocked,FileMode.CreateNew)){s.WriteByte(78);}
+            string again=a.Map.NextOutput();
+            Check(again!=first && Path.ChangeExtension(again,".yaml")!=blocked,"重复保存未跳过同名 YAML");
+            Invoke("OnKeyDown",new KeyEventArgs(Keys.Control|Keys.S));
+            Check(Map.Load(again).Pixels.SequenceEqual(ed.Pixels)&&File.ReadAllBytes(blocked).SequenceEqual(new byte[]{78})&&
+                File.ReadAllText(firstYaml)==savedMap.Text,"快捷键保存覆盖已有结果");
+            foreach(string testFile in new[]{first,firstYaml,blocked,again,Path.ChangeExtension(again,".yaml")})
+                File.Delete(testFile);
+            Console.WriteLine("PASS 一键保存、Ctrl+S、output、YAML 引用和同名保留");
+            Click("撤销");Check(ed.Changed==0,"窗口撤销");
+            Click("重做");Check(ed.Changed==a.AutoCount,"窗口重做");
+            PassageTests.Window(ed);
+            Click("树冠复核");Draw();
+            Click("残留检查");Draw("review");
+            Check((ed.Scan().Count==0)==(f.FocusIndex<0),"残留列表与界面不一致");
+            Click("全图");Click("三维旋转");Draw("orbit");
+            var p1=new Point(f.LeftMap.X+120,f.LeftMap.Y+100);
+            Swipe(p1,new Point(p1.X+90,p1.Y+35));
+            Click("俯视");Click("撤销");
+            Check(ed.Changed==0,"检查不应修改像素");
+            var k=45*a.W+48;
+            f.FocusOn(k);Draw();
+            var center=new Point(f.RightMap.X+f.RightMap.Width/2,f.RightMap.Y+f.RightMap.Height/2);
+            var end=new Point(center.X+40,center.Y-32);
+            Click("智能画笔");
+            f.Diameter=10;Click("−");
+            Swipe(center,center);
+            Check(ed.Changed==1&&ed.Pixels[k]==a.Map.Blank,"单格智能画笔扩大到周围格");
+            Click("撤销");Click("点选连通");Swipe(center,center);
+            Check(ed.Changed>1,"单格档误限制点选连通");
+            Click("撤销");Click("＋");
+            Check(f.Diameter>0,"未退出单格档");f.Diameter=180;
+            Click("智能画笔");Swipe(center,end);int n=ed.Changed;Check(n>0,"智能画笔");
+            Click("恢复原图");Swipe(center,end);Check(ed.Changed<n,"恢复画笔");
+            Click("智能框选");Swipe(new Point(center.X-100,center.Y-90),new Point(center.X+105,center.Y+80));
+            Check(ed.Changed>n,"框选");
+            Click("点选连通");Swipe(center,center);Check(ed.Changed>n,"连通点选");
+            Click("全图");Mouse("Wheel",center,MouseButtons.None,120);
+            Check(f.Zoom>1,"联动缩放");
+            Click("全图");Check(f.Zoom==1,"复位");
+            string saved=Name("斜坡界面.pgm");
+            ed.Save(saved);Check(Map.Load(saved).Pixels.SequenceEqual(ed.Pixels),"界面编辑结果回读");
+            dpi=120;Draw();
+            int seed=Enumerable.Range(0,a.Class.Length).First(i=>a.Class[i]==Kind.High&&a.Eligible(i));
+            f.FocusOn(seed);Draw();
+            Click("智能画笔");
+            var r=f.RightMap;
+            var point=new Point((int)((r.X+r.Width*.5)*1.25),(int)((r.Y+r.Height*.5)*1.25));
+            Swipe(point,point);
+            Check(ed.Pixels[seed]==a.Map.Blank,"缩放后画笔偏移");
+            Click("恢复原图");Click("原图");Swipe(point,point);
+            Check(ed.Pixels[seed]==a.Map.Blank,"原图模式下误改");
+            Click("编辑图");Swipe(point,point);
+            Check(ed.Pixels[seed]==a.Map.Pixels[seed],"125% 显示比例下恢复位置偏移");
+            dpi=96;f.ClientSize=new Size(1080,650);Draw();
+            Click("道路范围");Draw("compact");
+            f.ClientSize=new Size(1440,900);
+            f.FocusOn(seed);Click("道路范围");Draw();
+            var ctr=new Point(f.RightMap.X+f.RightMap.Width/2,f.RightMap.Y+f.RightMap.Height/2);
+            var beforeMask=(byte[])a.Allowed.Clone();
+            Click("排除区域");Swipe(ctr,ctr);
+            Check(a.Allowed[seed]==0&&ed.ScopeDirty&&f.View==3,"排除区域");
+            Click("撤销");Check(a.Allowed.SequenceEqual(beforeMask)&&!ed.ScopeDirty,"撤销范围");
+            Click("重做");Check(a.Allowed[seed]==0,"重做范围");
+            Click("保存范围");Check(!ed.ScopeDirty,"范围保存");
+            var reopened=Inputs.Parse(files).Analyze();
+            Check(reopened.Allowed.SequenceEqual(a.Allowed)&&reopened.Range.Origin=="手改范围","重新加载手改范围");
+            Click("补选道路");Swipe(ctr,ctr);
+            Check(a.Allowed[seed]==255&&ed.ScopeDirty,"补选道路");
+            Invoke("OnKeyDown",new KeyEventArgs(Keys.Control|Keys.S));
+            Check(!ed.ScopeDirty,"范围 Ctrl+S");
+            Click("恢复自动");Check(a.Allowed.SequenceEqual(a.Generated),"恢复自动范围");
+            Click("保存范围");Click("地图编辑");Draw("classification");
+            Console.WriteLine("PASS 窗口补选、排除、范围历史、保存回读、恢复自动");
+            Console.WriteLine("PASS 窗口拖入、双图及三维渲染、自动、树冠、残留定位、笔刷、框选、连通、恢复、撤销重做、缩放和回读");
+        }
+    }
+    [STAThread] static int Main() {
+        CultureInfo.DefaultThreadCurrentCulture=CultureInfo.InvariantCulture;
+        Directory.CreateDirectory(Root);
+        Directory.CreateDirectory("validation");
+        try {
+            Application.EnableVisualStyles();
+            Scene();Indoor();P2andBinary();Slices();HtmlPages();ExportBundle();EdgeEvidence();PassageTests.Synthetic();
+            File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
+            Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});
+            return 0;
+        } catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+    }
+}
