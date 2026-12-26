@@ -4,7 +4,7 @@
 
 GroundBrush turns PCD point clouds into PGM/YAML occupancy maps on Windows. Inspect a grid cell next to its original 3D returns, edit the road mask, and export a navigation map or a standalone RGB viewer. All processing runs locally.
 
-[Download Windows x64](https://github.com/xuening1989/GroundBrush/releases/download/v3.5.1/GroundBrush-Windows-x64.zip) · [Release notes](https://github.com/xuening1989/GroundBrush/releases/tag/v3.5.1) · [Build from source](#build-from-source) · [MIT license](LICENSE)
+[Download Windows x64](https://github.com/xuening1989/GroundBrush/releases/latest/download/GroundBrush-Windows-x64.zip) · [Latest release notes](https://github.com/xuening1989/GroundBrush/releases/latest) · [Build from source](#build-from-source) · [MIT license](LICENSE)
 
 ![GroundBrush showing a synthetic campus in the standalone RGB viewer](docs/preview.png)
 
@@ -129,6 +129,8 @@ Use Windows x64, PowerShell 7.3 or later, Visual Studio 2022 Build Tools with .N
 ```
 
 The first command builds the application. The second runs synthetic tests in a temporary folder. The third tests and writes `dist\GroundBrush-Windows-x64.zip`. The window tests require a Windows desktop session. The package contains the program, two slicing templates, documentation, the synthetic preview and the license. Its four data directories are empty.
+
+To change the app version, edit only `AssemblyVersion` in `src/Program.cs`. The interface shows the first three components. Keep the generated ZIP filename when publishing a release so the download link stays valid.
 
 The C# sources live in `src/` and the embedded viewer in `src/viewer/`. The compiler embeds the defaults in `config/vehicle.yaml`. The sample uses a 0.70 m × 0.54 m body with 0.03 m padding per side. Rebuild to change the defaults for both passage checks and road-edge connectivity. The two slicing presets can also be edited beside the executable.
 

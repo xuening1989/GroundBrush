@@ -4,7 +4,7 @@
 
 GroundBrush 在 Windows 上把 PCD 点云转换为 PGM 和 YAML 占据栅格地图。你可以对照三维点云编辑道路范围、清理地面回波、检查静态通行条件，并导出独立的融合真彩 HTML。所有处理都在本机完成。
 
-[下载 Windows x64 版](https://github.com/xuening1989/GroundBrush/releases/download/v3.5.1/GroundBrush-Windows-x64.zip) · [版本说明](https://github.com/xuening1989/GroundBrush/releases/tag/v3.5.1) · [从源码构建](#从源码构建) · [MIT 许可](LICENSE)
+[下载 Windows x64 版](https://github.com/xuening1989/GroundBrush/releases/latest/download/GroundBrush-Windows-x64.zip) · [最新版本说明](https://github.com/xuening1989/GroundBrush/releases/latest) · [从源码构建](#从源码构建) · [MIT 许可](LICENSE)
 
 ![GroundBrush 三维查看器中的合成园区](docs/preview.png)
 
@@ -201,6 +201,8 @@ $p.ExitCode
 ```
 
 窗口测试需要 Windows 桌面会话。打包脚本只收集程序、两份切割模板、双语说明、合成预览图和许可证，并创建四个空数据目录。
+
+升级程序版本时，只需修改 `src/Program.cs` 中的 `AssemblyVersion`。界面显示版本号的前三段。发布时请保留生成的 ZIP 文件名，确保下载链接始终有效。
 
 C# 源码位于 `src/`，离线查看器位于 `src/viewer/`。编译时将 `config/vehicle.yaml` 内的默认参数嵌入程序。仓库示例车身长 0.70 m、宽 0.54 m，每边外扩 0.03 m。修改文件后重新构建，通行检查和室外道路边缘的自动连通性判断会共用更新后的默认车身。两份切割模板可以在 EXE 旁的 `config/` 目录中直接调整。
 
