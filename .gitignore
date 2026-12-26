@@ -15,6 +15,7 @@
 *.yaml
 !/config/pcd2pgm - 手持室内.yaml
 !/config/pcd2pgm - 手持室外.yaml
+!/config/vehicle.yaml
 *.yml
 
 # 本地构建和工作区

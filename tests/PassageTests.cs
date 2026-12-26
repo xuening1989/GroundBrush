@@ -15,7 +15,9 @@ static class PassageTests {
         var raw=map.Pixels;
         for(int y=0;y<h;y++)if(y<29||y>35)raw[y*w+44]=0;
         Trip Test(Vehicle v)=>new Passage(map,raw,null,v).Check(a,b);
-        var car=Vehicle.Example;
+        // 门洞和代价均按固定几何夹具验算，允许修改默认车身后继续跑同一组断言。
+        // 72 cm 门洞能容纳外扩后的 60 cm 车身，但容不下加两侧净空的 74 cm。
+        var car=new Vehicle(.35,.35,.54,.03,.32,3.0,1.0,.50);
         Require(Test(car).Route==null,"56 cm 口不能放下带边距的车身");
         var compact=new Vehicle(car.Front,car.Rear,car.Width,0,car.Inflation,car.Factor,car.Offset,car.Turn);
         Require(Test(compact).Direct.Clear,"改变边距没有生效");
@@ -56,6 +58,7 @@ static class PassageTests {
                 Require(!w.Busy&&w.Grid!=null,"通行检查窗口未就绪");
             }
             w.Show();Ready();
+            Require(w.Grid.Field.Car==Vehicle.Default,"通行检查未使用内置车身");
             int k=Array.FindIndex(ed.A.Allowed,b=>b!=0);
             Require(k>=0&&w.Grid.Pixels.SequenceEqual(ed.Pixels),"编辑图与检查快照不一致");
             var work=w.Measure(k,Math.Min(k+ed.W+1,ed.Pixels.Length-1));

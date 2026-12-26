@@ -32,14 +32,19 @@ internal sealed class SliceSettings {
         return s.Contains(".")||s.Contains("E")?s:s+".0";
     }
     internal static string Format(double[] v)=>string.Join(", ",v.Select(Real));
-    internal static SliceSettings Parse(string text) {
+    // 两种配置均使用单行标量；地图元数据另有坐标和场景注释。
+    internal static Dictionary<string,string> Fields(string text) {
         var fields=new Dictionary<string,string>();
         foreach(string line in text.Split('\n')){
             string t=line.Split('#')[0].Trim();int i=t.IndexOf(':');if(i<1)continue;
             string key=t.Substring(0,i).Trim();
-            if(fields.ContainsKey(key))throw new InvalidDataException("重复的切图参数 "+key);
+            if(fields.ContainsKey(key))throw new InvalidDataException("重复的配置参数 "+key);
             fields[key]=t.Substring(i+1).Trim().Trim('"','\'');
         }
+        return fields;
+    }
+    internal static SliceSettings Parse(string text) {
+        var fields=Fields(text);
         string Get(string key) {
             if(!fields.TryGetValue(key,out var value))throw new InvalidDataException("切图 YAML 缺少 "+key);
             return value;

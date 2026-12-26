@@ -70,6 +70,13 @@ class Behavior {
         Check(before.Count>0,"未报告残留");
         Check(File.Exists(a.Range.FileName)&&a.Generated.SequenceEqual(a.Allowed),"首次自动生成");
         Check(input.Analyze().Allowed.SequenceEqual(a.Allowed),"忽略输入旁的未绑定范围文件");
+        // 模拟同图不同车身下自动连通性结果改变，旧自动范围不能覆盖当前计算。
+        var stored=File.ReadAllBytes(a.Range.FileName);
+        stored[stored.Length-W*H+ground]=0;
+        File.WriteAllBytes(a.Range.FileName,stored);
+        var refreshed=input.Analyze();
+        Check(refreshed.Allowed.SequenceEqual(a.Generated)&&
+            File.ReadAllBytes(a.Range.FileName).Skip(stored.Length-W*H).SequenceEqual(a.Generated),"未刷新过期自动范围");
         string alt=Name("同名");Directory.CreateDirectory(alt);
         string other=Path.Combine(alt,"斜坡.pgm");File.Copy(path,other);
         using(var f=new FileStream(other,FileMode.Open,FileAccess.Write)){f.Position=f.Length-170*5-20;f.WriteByte(254);}

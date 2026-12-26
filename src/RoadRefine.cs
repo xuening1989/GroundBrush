@@ -69,7 +69,7 @@ public sealed partial class Analysis {
         var pixels=(byte[])Map.Pixels.Clone();
         for(int k=0;k<road.Length;k++)
             if(road[k]!=0&&(Class[k]==Kind.Ground||Class[k]==Kind.High))pixels[k]=Map.Blank;
-        var car=Vehicle.Example;
+        var car=Vehicle.Default;
         var before=new NavField(Map,pixels,road,car);
         if(before.LargeAreas<2)return;
         // 只试验被八格实测道路围住的孤点。试验不修改已加载范围或像素。

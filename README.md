@@ -1,61 +1,135 @@
 # GroundBrush
 
-**把三维点云制成导航栅格图，在原云旁检查、修正，再导出。**
+**English** · [简体中文](README.zh_CN.md)
 
-GroundBrush is an offline Windows tool for converting PCD point clouds to PGM/YAML occupancy maps, inspecting ground returns and exporting standalone RGB 3D viewers.
+GroundBrush turns PCD point clouds into PGM/YAML occupancy maps on Windows. Inspect a grid cell next to its original 3D returns, edit the road mask, and export a navigation map or a standalone RGB viewer. All processing runs locally.
 
-[下载 Windows x64 版](https://github.com/xuening1989/GroundBrush/releases/download/v3.5.0/GroundBrush-Windows-x64.zip) · [使用手册](README.zh_CN.md) · [版本记录](https://github.com/xuening1989/GroundBrush/releases) · [MIT 许可](LICENSE)
+[Download Windows x64](https://github.com/xuening1989/GroundBrush/releases/download/v3.5.1/GroundBrush-Windows-x64.zip) · [Release notes](https://github.com/xuening1989/GroundBrush/releases/tag/v3.5.1) · [Build from source](#build-from-source) · [MIT license](LICENSE)
 
-![GroundBrush 导出的融合真彩三维页面，画面为合成园区](docs/preview.png)
+![GroundBrush showing a synthetic campus in the standalone RGB viewer](docs/preview.png)
 
-*图中使用合成点云演示离线 HTML 查看器。安装包不附带场地数据。*
+*The example uses a synthetic point cloud. The download contains no site data.*
 
-## 快速开始
+## Quick start
 
-在 Windows x64 上将 ZIP 解压到可写目录，双击 `GroundBrush.exe`。需要 .NET Framework 4.8 系列，使用时不需要 Python、ROS 或网络连接。
+Extract the ZIP to a writable folder on Windows x64 and run **GroundBrush.exe**. You need .NET Framework 4.8 or later in the 4.x series. The app works offline without Python or ROS. Its controls are in Chinese. This guide includes their on-screen labels.
 
-1. 将原云 `park_align.pcd` 放入 `map`。如有同坐标系的降采样定位云，将 `park_align_loc.pcd` 放在同一目录。
-2. 点击 **PCD 制图**，核对室内或室外模板、分辨率和切割高度。需要交互式页面时勾选 **同步生成三维展示 HTML**。
-3. 点击 **一键生成并优化**。在左右联动视图中核对原云和栅格，使用 **残留检查** 查看疑点。手工修图后重新保存，取同一次导出的配套文件。
+1. Put the original cloud `park_align.pcd` into `map/`. If you have a matching localization cloud, place `park_align_loc.pcd` beside it. Both clouds must use the same coordinate frame.
+2. Click **PCD 制图** (Create map). Select the original PCD, check the scene, resolution and height range, and preview the grid.
+3. To include an interactive 3D page, check **同步生成三维展示 HTML**. Click **一键生成并优化** (Create and optimize).
+4. Compare the point cloud with the result. Review uncertain returns using **残留检查**. After editing, use the save button at the top right and take the complete set from the same save.
 
-| 目录 | 用途 |
+| Folder | Contents |
 | --- | --- |
-| `map/` | 输入点云及初版地图 |
-| `output/` | 优化后的 PGM 和 YAML，匹配到定位云时同时复制同名 PCD |
-| `roi/` | 自动识别和手动修改的范围蒙版 |
-| `html/` | 每份原云对应一个可独立打开的三维页面 |
+| `map/` | Input clouds and initial maps. Additional cuts go to `map/初版/`. |
+| `output/` | Optimized PGM, matching YAML, and the localization PCD when available. |
+| `roi/` | Automatic and edited region masks for cleanup. |
+| `html/` | Standalone 3D pages named after the original clouds. |
 
-## 只想展示点云
+## Map export
 
-点击 **生成三维展示**，选择带 `rgb` 或 `rgba` 字段的 `*_align.pcd`。用新版 Edge 或 Chrome 打开生成的 HTML，即可旋转、俯视、裁切高度、切换配色或导出截图。室内默认去顶，可切回 **全高度**。
+For the example above, `output/` contains `park_align_ground.pgm`, `park_align_ground.yaml` and, when paired, `park_align_ground.pcd`. The YAML points to the neighboring PGM. The PCD is an unchanged copy of the localization cloud. If no matching cloud is available, the app saves the PGM and YAML only.
 
-将单个 HTML 放到允许 JavaScript 和 iframe 的网页空间后，用页面右上角的 **嵌入** 生成代码。页面内含可读取的完整点云和已匹配图层，分享前请确认数据范围。
+- **保存地图三件套** saves all three files. **另存为…** lets you choose a new location or base name. Repeated default saves add the same suffix to the whole set. Explicit names and batch jobs refuse overwrites.
+- Keep the PGM and YAML together. The initial grid origin is derived from the filtered points. Always use the metadata from the same cut. A slicing transform does not change the copied localization cloud.
+- To continue manual editing, reopen the last exported PGM. The app can recover the source cloud using the recorded filename and the matching localization cloud in `map/` or one of its immediate subfolders.
+- To work from an existing grid, open its PGM and YAML with the PCD used to produce it. For example, use `park_loc.pgm`, `park_loc.yaml`, `park_loc.pcd` and the original `park.pcd`. Use **地图信息** to check the selected files.
 
-## 使用边界
+### Slicing options
 
-- 高处投影、地面孤点和窄路均需要结合实景复核。白色区域可能含有扫描盲区。
-- **通行检查使用示例车身**，使用前请按实际设备设置尺寸和膨胀参数。静态检查不代表真实车辆一定能通行。
-- 自定义参数只影响当前通行检查。室外道路边缘的自动连通性判断仍用示例车身。详见[通行检查](README.zh_CN.md#通行检查)。
+**自动推荐** estimates the scene from the height distribution. **手持室内** and **手持室外** select the indoor and outdoor presets. **导入 YAML** imports a slicing preset. Map metadata and slicing presets have different formats.
 
-## 从源码构建
+| Preset | Resolution | Z range | Neighbor radius | Minimum neighbors |
+| --- | --- | --- | --- | --- |
+| Indoor | 0.02 m | 0.8 to 1.8 m | 0.5 m | 10 |
+| Outdoor | 0.08 m | −6.5 to 6.5 m | 0.5 m | 10 |
 
-在 Windows 上安装 PowerShell 7.3 或更高版本、Visual Studio 2022 Build Tools 的 .NET 桌面生成工具及 .NET Framework 4.8 开发工具。在仓库根目录运行以下命令。
+Z is measured after the configured inverse pose transform. Distances use metres and rotations use radians. The automatic indoor preset may adjust for a floor offset when it detects both floor and ceiling. Check the preview on ramps, tall workshops and multi-level scans. Folder selection prefers an original cloud over its matching `_loc` and skips `_crop*` and `_loc2`. Select a file explicitly if the folder contains more than one site.
+
+Choose **仅存初版** to save just the first PGM and YAML, or **生成并编辑** to inspect the initial map before cleanup. A new cut never overwrites an existing map.
+
+## Standalone 3D viewer
+
+Click **生成三维展示** and select an original `*_align.pcd` with an `rgb` or `rgba` field. You can export a page without creating a map. The viewer contains the original coordinates and colors, renders fewer points during movement, then restores full detail. Indoor views hide the ceiling initially. Choose **全高度** to show all heights.
+
+Open the HTML in a recent Edge or Chrome browser. Rotate, pan, zoom, adjust point size or height limits, change color modes, measure distances, or export a PNG. Measurements are approximate. Regenerating a page updates the app-generated file with that base name, so use distinct names for different sites.
+
+A matching colored localization cloud can be viewed as a second layer. During map creation, the page uses the newly saved map. A separate export checks the standard `*_ground` set and requires matching source metadata and localization data. The viewer omits grid overlays for transformed maps, nonzero yaw or sides longer than 16,384 cells.
+
+For embedding, host the file where scripts and iframes are allowed. Click **嵌入**, enter the HTTPS address and copy the generated code. A relative filename also works if both pages share a directory. **The HTML contains readable point cloud data and any included map layers.** Check the sharing scope before distributing it.
+
+## Review and editing
+
+### Indoor floors
+
+The floor and ceiling are estimated separately. Automatic cleanup requires support from the surrounding floor. It keeps uncertain structures near walls, low obstacles and height changes. Select **残留检查** to step through groups using **上一处** and **下一处**. Only use **清理本组** after verifying that the whole group is clear.
+
+The indoor mask limits automatic cleanup. Manual tools can reach outside it. Smart tools still require evidence. **强制擦除** (Force erase) can also remove obstacles or mark unknown cells free. To edit one cell, reduce the brush diameter to **单格** and click once.
+
+### Outdoor roads and masks
+
+Open **道路范围** to review the mask. Use **补选道路** to include road surface and **排除区域** to exclude non-road areas. Green marks the selected area, dark green indicates removable ground, blue marks elevated projections and red marks retained cells. Expanding the mask does not automatically erase its contents.
+
+**自动清地面** removes supported ground returns. **仅清高处投影** targets high projections with observed ground below, more than 3 m of separation and no intermediate obstacle evidence. A high return by itself is insufficient. Inspect curbs, steps, thin poles, parking areas, vegetation and unobserved patches in the original cloud.
+
+The outdoor refinement checks local surface continuity before testing whether isolated low returns at road edges affect connectivity. The automatic connectivity check uses the built-in vehicle profile. A changed automatic result refreshes its saved mask. Hand-edited masks and explicit imports take priority. Use **恢复自动** to restore the calculated mask and **保存范围** to save it. Mask files are separate from the edited PGM. Keep their header comments when copying them.
+
+## Passage checks
+
+Press **F8** or click **通行检查**. The read-only window can preview automatic cleanup or examine the current edited grid. Select two points on the map or enter map coordinates. A blue curve is a candidate route. A red straight segment is blocked. Orange indicates limited clearance.
+
+Under **车身参数**, check the front and rear distances from the reference point, width, padding, inflation radius, cost factor, lateral offset and minimum turning radius. The window shows the active dimensions. Changes apply to this check only. Reset restores the embedded defaults. Inflation costs and physical clearance are evaluated separately.
+
+**Check the profile against your equipment.** A white cell may be unobserved. The estimated road area can include non-road surfaces. Static route checks do not account for live obstacles, controller tracking errors or braking. Verify actual clearances independently. GroundBrush does not start ROS or command a vehicle.
+
+## Controls and file formats
+
+| Action | Control |
+| --- | --- |
+| Zoom, pan, reset | Wheel, right-drag, Home |
+| Brush diameter | Ctrl + wheel |
+| Switch between mask and map | R |
+| Edit tools, include and exclude | 1–6, 7 and 8 |
+| Pan tool | Esc |
+| Undo and redo | Ctrl + Z, Ctrl + Y |
+| Save current mask or map, save map as | Ctrl + S, Ctrl + Shift + S |
+
+The reader supports ASCII, binary and binary_compressed PCD with floating-point XYZ, 8-bit P2/P5 PGM and trinary YAML with a single-line origin. Limits are 50 million points per cloud and 40 million cells per map. Large scenes need adequate memory.
+
+## Command line
+
+Run PowerShell 7 from the extracted folder. Each example shows a separate operation. Choose unused PGM names for batch jobs.
 
 ```powershell
-# 编译到当前目录
+# Export the RGB viewer from the original cloud
+$p = Start-Process -WindowStyle Hidden -Wait -PassThru -FilePath .\GroundBrush.exe -ArgumentList @('--html','map\park_align.pcd')
+$p.ExitCode
+
+# Create, optimize and export a viewer
+$p = Start-Process -WindowStyle Hidden -Wait -PassThru -FilePath .\GroundBrush.exe -ArgumentList @('--slice','park_align.pgm','map\park_align.pcd','--preset','auto','--optimize','park_align_ground.pgm','--html')
+$p.ExitCode
+
+# Optimize an existing, unambiguous map folder
+$p = Start-Process -WindowStyle Hidden -Wait -PassThru -FilePath .\GroundBrush.exe -ArgumentList @('--auto','park_result.pgm','map')
+$p.ExitCode
+```
+
+Use `auto`, `indoor`, `outdoor` or a slicing YAML path for `--preset`. Omit both `--optimize` and `--html` to save only the initial cut. With `--auto`, use `--only-high` or `--no-high` to select elevated projection handling. `--single` disables the auxiliary dense cloud during cleanup. It does not disable the export of a paired localization cloud.
+
+Exit code 0 indicates success, 2 an error and 3 an error writing the diagnostic log. For slicing or viewer errors, check the system temporary directory for `GroundBrush-slice.error-*.txt` or `GroundBrush-html.error-*.txt`. A viewer failure after a successful map save leaves the map intact.
+
+## Build from source
+
+Use Windows x64, PowerShell 7.3 or later, Visual Studio 2022 Build Tools with .NET desktop build tools and the .NET Framework 4.8 developer tools. Run these commands from the repository root.
+
+```powershell
 .\build.ps1
-
-# 用合成数据验证，测试文件写入临时目录
 .\build.ps1 -Test
-
-# 测试通过后生成 dist\GroundBrush-Windows-x64.zip
 .\build.ps1 -Test -Package
 ```
 
-窗口测试需要 Windows 桌面会话。C# 源码在 `src/`，离线查看器在 `src/viewer/`。编译时会把查看器和默认切割模板嵌入 EXE。打包脚本只收集程序、两份预设、手册与许可证，并创建四个空数据目录。
+The first command builds the application. The second runs synthetic tests in a temporary folder. The third tests and writes `dist\GroundBrush-Windows-x64.zip`. The window tests require a Windows desktop session. The package contains the program, two slicing templates, documentation, the synthetic preview and the license. Its four data directories are empty.
 
-[命令行批量制图与 HTML 导出](README.zh_CN.md#快捷键与批量操作) · [反馈问题](https://github.com/xuening1989/GroundBrush/issues)
+The C# sources live in `src/` and the embedded viewer in `src/viewer/`. The compiler embeds the defaults in `config/vehicle.yaml`. The sample uses a 0.70 m × 0.54 m body with 0.03 m padding per side. Rebuild to change the defaults for both passage checks and road-edge connectivity. The two slicing presets can also be edited beside the executable.
 
-## License
-
-[MIT](LICENSE) © 2026 xuening1989
+[Report an issue](https://github.com/xuening1989/GroundBrush/issues) · [MIT license](LICENSE)

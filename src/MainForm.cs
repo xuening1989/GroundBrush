@@ -45,7 +45,7 @@ public sealed class MainForm : Form {
     internal int FocusIndex=>focus;
     public MainForm(string[] args) {
         hasMapFolder=Directory.Exists(mapFolder);
-        Text=$"GroundBrush {Program.VersionText}  ·  点云制图与地面涂抹";
+        Text=$"GroundBrush {Program.VersionText}  ·  点云制图与地面涂抹  ·  车身 {Vehicle.ProfileName}";
         AutoScaleMode=AutoScaleMode.None; StartPosition=FormStartPosition.CenterScreen;
         DoubleBuffered=true; ResizeRedraw=true; KeyPreview=true; AllowDrop=true;
         BackColor=Paper;

@@ -13,7 +13,7 @@ internal sealed class PassForm : Form {
     readonly Editor ed;
     readonly Bitmap photo;
     Bitmap raster;
-    Vehicle car=Vehicle.Example;
+    Vehicle car=Vehicle.Default;
     internal Passage Grid;
     internal Trip Trip;
     readonly Surface view=new Surface{Dock=DockStyle.Fill,TabStop=true};
@@ -299,8 +299,8 @@ internal sealed class PassForm : Form {
             }
             Fill(car);
             dlg.Controls.Add(new Label{Text="仅用于本窗口的静态检查，不修改自动清理、地图或车辆配置。",Left=20,Top=343,Width=346,Height=45});
-            var reset=new Button{Text="还原示例参数",Left=18,Top=396,Width=136,Height=36};
-            reset.Click+=(s,e)=>Fill(Vehicle.Example);dlg.Controls.Add(reset);
+            var reset=new Button{Text=$"还原 {Vehicle.ProfileName} 参数",Left=18,Top=396,Width=136,Height=36};
+            reset.Click+=(s,e)=>Fill(Vehicle.Default);dlg.Controls.Add(reset);
             var ok=new Button{Text="重新计算",Left=229,Top=396,Width=133,Height=36,DialogResult=DialogResult.OK};
             dlg.Controls.Add(ok);dlg.AcceptButton=ok;
             if(dlg.ShowDialog(this)!=DialogResult.OK)return;

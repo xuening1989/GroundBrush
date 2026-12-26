@@ -1,11 +1,32 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 
 namespace GroundBrush {
-// 示例车身以矩形中心为基准。检查窗口中的临时修改只用于当前试算。
+// 默认车身来自嵌入的配置。窗口临时修改只用于本次通行检查。
 internal sealed class Vehicle {
     internal const double Clearance=.10;
-    internal static readonly Vehicle Example=new Vehicle(.35,.35,.54,.03,.32,3.0,1.0,.50);
+    internal static readonly Vehicle Default;
+    internal static readonly string ProfileName;
+    static Vehicle() {
+        using(var reader=new StreamReader(typeof(Vehicle).Assembly.GetManifestResourceStream("Vehicle.yaml"),Encoding.UTF8)){
+            var fields=SliceSettings.Fields(reader.ReadToEnd());
+            string Get(string key){
+                if(!fields.TryGetValue(key,out string value)||value.Length==0)
+                    throw new InvalidDataException("vehicle.yaml 缺少 "+key);
+                return value;
+            }
+            ProfileName=Get("name");
+            double Read(string key,double min=0,double max=20){
+                double value=Map.Number(Get(key));
+                if(value<min||value>max)throw new InvalidDataException("vehicle.yaml 超出车身参数范围 "+key);
+                return value;
+            }
+            Default=new Vehicle(Read("front",.01),Read("rear",.01),Read("width",.01),Read("padding"),
+                Read("inflation_radius"),Read("cost_scaling_factor",0,100),Read("max_offset"),Read("min_turn_radius",.01));
+        }
+    }
     internal readonly double Front,Rear,Width,Padding,Inflation,Factor,Offset,Turn;
     internal Vehicle(double front,double rear,double width,double padding,double inflation,double factor,double offset,double turn) {
         Front=front;Rear=rear;Width=width;Padding=padding;Inflation=inflation;Factor=factor;Offset=offset;Turn=turn;

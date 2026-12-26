@@ -16,7 +16,7 @@ if (-not $csc) { throw '请安装含 Roslyn C# 编译器的 Visual Studio Build 
 $flags = @('/nologo','/platform:x64','/optimize+','/codepage:65001','/deterministic+','/langversion:latest',
     '/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll')
 $presets = @('pcd2pgm - 手持室内.yaml','pcd2pgm - 手持室外.yaml')
-$resources = @("/resource:config\$($presets[0]),Indoor.yaml","/resource:config\$($presets[1]),Outdoor.yaml")
+$resources = @('/resource:config\vehicle.yaml,Vehicle.yaml',"/resource:config\$($presets[0]),Indoor.yaml","/resource:config\$($presets[1]),Outdoor.yaml")
 foreach ($name in @('viewer.html','style.css','gl.js','logic.js','actions.js')) {
     $resources += "/resource:src\viewer\$name,Viewer.$name"
 }
@@ -51,7 +51,8 @@ try {
         try {
             $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
             try {
-                $files = [ordered]@{'GroundBrush.exe'=$bin; 'README.zh_CN.md'='README.zh_CN.md'; 'LICENSE'='LICENSE'}
+                $files = [ordered]@{'GroundBrush.exe'=$bin; 'README.md'='README.md'; 'README.zh_CN.md'='README.zh_CN.md'
+                    'LICENSE'='LICENSE'; 'docs/preview.png'='docs/preview.png'}
                 foreach ($preset in $presets) { $files["config/$preset"] = "config\$preset" }
                 foreach ($key in $files.Keys) {
                     $item = Get-Item -LiteralPath $files[$key]

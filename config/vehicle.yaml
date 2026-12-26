@@ -1,0 +1,10 @@
+# Distances in metres. The profile is embedded at build time.
+name: 示例
+front: 0.35
+rear: 0.35
+width: 0.54
+padding: 0.03
+inflation_radius: 0.32
+cost_scaling_factor: 3.0
+max_offset: 1.00
+min_turn_radius: 0.50

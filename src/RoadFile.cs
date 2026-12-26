@@ -63,16 +63,22 @@ public sealed class RoadFile {
         } else if(File.Exists(file.FileName)) {
             string tag=Tag(file.FileName);
             if(!file.Matches(tag))throw new InvalidDataException("同名范围文件不匹配，未覆盖。请保留并改名后重新打开。");
-            if(tag.EndsWith(" manual",StringComparison.Ordinal)||tag==file.AutoTag){
+            if(tag.EndsWith(" manual",StringComparison.Ordinal)){
                 a.SetRange(file.Read(file.FileName));
-                file.Origin=tag==file.AutoTag?"已有范围":"手改范围";
-            }else file.Save(false);
+                file.Origin="手改范围";
+            }else if(tag==file.AutoTag&&file.Read(file.FileName).SequenceEqual(a.Generated)){
+                file.Origin="已有范围";
+            }else if(tag==file.mark+" auto"||tag==file.mark+" indoor auto"){
+                // 车身变化可能改变补清结果。只刷新自动范围，保留手改和显式导入。
+                file.Save(false,tag);
+            }else throw new IOException("未识别的范围标记，未覆盖。");
         } else file.Save(false);
         return file;
     }
     // 自动蒙版按场景生成。旧版未标场景的自动范围属于室外，手改和显式导入仍优先。
     string AutoTag=>mark+(data.Indoor?" indoor auto":" auto");
-    public void Save(bool edited) {
+    public void Save(bool edited) => Save(edited,null);
+    void Save(bool edited,string previousTag) {
         string tmp=FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             using(var f=new FileStream(tmp,FileMode.CreateNew)) {
@@ -81,7 +87,7 @@ public sealed class RoadFile {
             }
             if(File.Exists(FileName)){
                 string old=Tag(FileName);
-                if(!Matches(old)||(!edited && old!=mark+(data.Indoor?" auto":" indoor auto")))throw new IOException("道路范围文件已变化，请重新打开核对。");
+                if(!Matches(old)||(!edited&&old!=previousTag))throw new IOException("道路范围文件已变化，请重新打开核对。");
                 File.Replace(tmp,FileName,null);
             }else File.Move(tmp,FileName);
             Imported=false;Origin=edited?"已保存":"自动生成";
