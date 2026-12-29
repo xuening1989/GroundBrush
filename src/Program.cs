@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Globalization;
 [assembly: AssemblyTitle("GroundBrush 地面涂抹")]
 [assembly: AssemblyProduct("GroundBrush")]
-[assembly: AssemblyVersion("3.5.7.0")]
+[assembly: AssemblyVersion("3.5.10.0")]
 [assembly: InternalsVisibleTo("GroundBrush.Tests")]
 
 namespace GroundBrush {

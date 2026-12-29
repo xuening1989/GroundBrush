@@ -4,7 +4,7 @@ using System.Linq;
 using System.Drawing;
 
 namespace GroundBrush {
-public enum Tool { Pan, Smart, Flood, Box, Erase, Restore, Include, Exclude }
+public enum Tool { Pan, Smart, Flood, Box, Erase, Restore, Include, Exclude, ResidualBox }
 public sealed class Review {
     public int Index,Count,Uncertain;
     public int Priority;
@@ -48,16 +48,19 @@ public sealed class Editor {
         Loc=SlicePair.Open(a.Source).Loc;
         visited=new int[Pixels.Length];savedRoads=(byte[])a.Allowed.Clone();
     }
+    internal bool OverrideAt(int k)=>!A.InEditArea(k)||!A.Candidate(k);
     void Set(int k,byte value) {
         if(Pixels[k]==value)return;
         int d=value==A.Map.Pixels[k]?-1:1;
         Changed+=d;
-        if(!A.Candidate(k)) Manual+=d;
+        if(OverrideAt(k)) Manual+=d;
         Pixels[k]=value;
     }
     void ApplyRoad(int k,byte value) {
         if(A.Allowed[k]==value)return;
         delta+=savedRoads[k]==value?-1:1;
+        // 补选已手擦的范围外地面时，像素不变，但该格不再越过智能工具的限制。
+        if(!A.Indoor&&A.Candidate(k)&&Pixels[k]!=A.Map.Pixels[k])Manual+=value==0?1:-1;
         A.SetRoad(k,value);
     }
     void EditRoad(int k,byte value) {
@@ -73,10 +76,9 @@ public sealed class Editor {
     }
     void Edit(int k,Tool mode) {
         if(mode==Tool.Include||mode==Tool.Exclude){EditRoad(k,mode==Tool.Include?(byte)255:(byte)0);return;}
-        if(!A.InEditArea(k))return;
+        if(mode!=Tool.Erase&&mode!=Tool.Restore&&(!A.InEditArea(k)||!A.Candidate(k,High)))return;
         byte val=mode==Tool.Restore? A.Map.Pixels[k] : A.Map.Blank;
         if(Pixels[k]==val || (mode!=Tool.Restore && A.Map.IsFree(Pixels[k])))return;
-        if(mode!=Tool.Restore && mode!=Tool.Erase && !A.Candidate(k,High))return;
         current.Add(new Change{Index=k,Before=Pixels[k],After=val});
         Set(k,val);
     }
@@ -106,10 +108,49 @@ public sealed class Editor {
         for(int k=0;k<Pixels.Length;k++) if(A.Allowed[k]!=0 && (!onlyHigh || A.Class[k]==Kind.High))Edit(k,Tool.Smart);
         return Commit();
     }
+    Rectangle Bounds(Point a,Point b)=>Rectangle.FromLTRB(
+        Math.Max(0,Math.Min(a.X,b.X)),Math.Max(0,Math.Min(a.Y,b.Y)),
+        Math.Min(W-1,Math.Max(a.X,b.X))+1,Math.Min(H-1,Math.Max(a.Y,b.Y))+1);
     public void Box(Point a,Point b) {
-        for(int y=Math.Max(0,Math.Min(a.Y,b.Y));y<=Math.Min(H-1,Math.Max(a.Y,b.Y));y++)
-            for(int x=Math.Max(0,Math.Min(a.X,b.X));x<=Math.Min(W-1,Math.Max(a.X,b.X));x++)
-                Edit(y*W+x,Tool.Box);
+        var box=Bounds(a,b);
+        for(int y=box.Top;y<box.Bottom;y++)
+            for(int x=box.Left;x<box.Right;x++)Edit(y*W+x,Tool.Box);
+    }
+    // 框选只生成复核清单。邻域按整幅图检查，不能把框外相连的墙或路沿截成孤点。
+    internal Review Residuals(Point a,Point b) {
+        var box=Bounds(a,b);
+        var cells=new List<int>();
+        for(int y=box.Top;y<box.Bottom;y++)for(int x=box.Left;x<box.Right;x++){
+            int k=y*W+x;
+            if(!Isolated(k,out int other))continue;
+            if(other>=0&&(other<k||!box.Contains(other%W,other/W)||!Isolated(other,out _)))continue;
+            cells.Add(k);
+            if(other>=0)cells.Add(other);
+        }
+        return new Review{Count=cells.Count,Cells=cells.ToArray()};
+
+        bool Isolated(int k,out int other){
+            other=-1;
+            if(!A.Map.IsOccupied(Pixels[k])||A.Region[k]==0||!Analysis.Finite(A.Bottom[k]))return false;
+            int x=k%W,y=k/W;
+            if(x==0||x==W-1||y==0||y==H-1)return false;
+            int aligned=0;
+            for(int j=y-1;j<=y+1;j++)for(int i=x-1;i<=x+1;i++){
+                int n=j*W+i;
+                if(n==k)continue;
+                if(A.Region[n]!=A.Region[k]||!Analysis.Finite(A.Bottom[n]))return false;
+                if(!A.Map.IsFree(Pixels[n])){
+                    if(other>=0||!A.Map.IsOccupied(Pixels[n]))return false;
+                    other=n;
+                }else if(A.Class[n]==Kind.Ground&&A.Top[n]-A.Floor[n]>.05&&Math.Abs(A.Top[n]-A.Top[k])<=.05)aligned++;
+            }
+            if(A.Class[k]==Kind.High)return High;
+            if(A.Indoor)return A.Class[k]==Kind.Isolated||A.Class[k]==Kind.Ground||A.Class[k]==Kind.Check;
+            double bottom=A.Bottom[k]-A.Floor[k],top=A.Top[k]-A.Floor[k];
+            // 仅提示贴地小点。重叠回波还要有周围空闲格的同高度支撑。
+            return (bottom>=-.07&&bottom<=.04&&top>=-.04&&top<=.07) ||
+                   (bottom>=-.16&&bottom<=.10&&top<=.20&&aligned>=5);
+        }
     }
     public void Stroke(Point start,Point end,Tool tool,int radius) {
         double dx=end.X-start.X,dy=end.Y-start.Y;

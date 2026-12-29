@@ -16,8 +16,11 @@ Extract the ZIP to a writable folder on Windows x64 and run **GroundBrush.exe**.
 
 1. Put the original cloud `park_align.pcd` into `map/`. If you have a matching localization cloud, place `park_align_loc.pcd` beside it. Both clouds must use the same coordinate frame.
 2. Click **PCD 制图** (Create map). Select the original PCD, check the scene, resolution and height range, and preview the grid.
-3. To include an interactive 3D page, check **同步生成三维展示 HTML**. Click **一键生成并优化** (Create and optimize).
-4. Compare the point cloud with the result. Review uncertain returns using **残留检查**. After editing, use the save button at the top right and take the complete set from the same save.
+3. Click **一键生成并优化** (Create and optimize). This saves the map in **output**. For an interactive 3D page, check **同步生成三维展示 HTML** first.
+4. Compare the grid with the cloud. To review scattered black cells on a road you know is clear, choose **框选残点** and drag a rectangle. Check the orange outlines before clicking **清理选中**. Press **Esc** to cancel the preview.
+5. Check the route with **通行检查**. Save again at the top right only if you edited the map. Use the complete set of files from the same save.
+
+For an existing map, choose **打开文件**. Review the mask before running **自动清地面** or **室内自动清理**. Expand **更多工具** for mask editing, smart brushes and detailed review.
 
 | Folder | Contents |
 | --- | --- |
@@ -46,7 +49,7 @@ For the example above, `output/` contains `park_align_ground.pgm`, `park_align_g
 
 Z is measured after the configured inverse pose transform. Distances use metres and rotations use radians. The automatic indoor preset may adjust for a floor offset when it detects both floor and ceiling. Check the preview on ramps, tall workshops and multi-level scans. Folder selection prefers an original cloud over its matching `_loc` and skips `_crop*` and `_loc2`. Select a file explicitly if the folder contains more than one site.
 
-Choose **仅存初版** to save just the first PGM and YAML, or **生成并编辑** to inspect the initial map before cleanup. A new cut never overwrites an existing map.
+Open **更多参数与保存方式** for slicing parameters, YAML import and export, and additional save options. Choose **仅存初版** to save just the first PGM and YAML, or **生成并编辑** to inspect the initial map before cleanup. Collapsing the settings preserves edits. A new cut never overwrites an existing map.
 
 ## Standalone 3D viewer
 
@@ -60,21 +63,31 @@ For embedding, host the file where scripts and iframes are allowed. Click **嵌�
 
 ## Review and editing
 
+### Review scattered cells
+
+After automatic cleanup, press **9** or select **框选残点**. Drag across a verified section of road. The preview looks for measured single cells and pairs surrounded by free space, including gaps in the road mask. It checks neighbors beyond the rectangle so a wall crossing the boundary stays out of the selection. Unknown cells and larger connected obstacles are skipped. Check for low objects and hanging obstacles before confirming.
+
+Redraw to change the selection or press **Esc** to cancel. **清理选中** applies the highlighted cells as one edit. **Ctrl+Z** undoes the batch and **Ctrl+Y** redoes it. The preview alone does not change the map or its mask.
+
+Indoors and outdoors, **强制擦除** (Force erase) and **恢复原图** (Restore) work across the entire grid, including excluded areas. Force erase can mark real obstacles and unknown cells free. Reduce the brush to **单格** to work one cell at a time. Restore uses the pixels from the map you opened. Save the map to keep pixel edits. **保存范围** saves only the mask.
+
 ### Indoor floors
 
 To include low objects omitted by an older 0.80 m slice, regenerate the map from the original PCD and use its matching YAML. When upgrading just the EXE, check the indoor YAML in `config/`. A local template takes precedence over the built-in preset.
 
 On sparse ramps, automatic cleanup checks the local floor height and looks for measured floor points in all four quadrants. It keeps uncertain cells near drops and dense obstacles. Check low objects and platform edges in the 3D view. Use **残留检查**, **上一处** and **下一处** to review groups. Only use **清理本组** after verifying that the whole group is clear.
 
-The indoor mask limits automatic cleanup. Manual tools can reach outside it. Smart tools still require evidence. **强制擦除** (Force erase) can also remove obstacles or mark unknown cells free. To edit one cell, reduce the brush diameter to **单格** and click once.
+The indoor mask limits automatic cleanup. Manual tools can reach outside it. Smart tools still require evidence.
 
 ### Outdoor roads and masks
 
-Open **道路范围** to review the mask. Use **补选道路** to include road surface and **排除区域** to exclude non-road areas. Green marks the selected area, dark green indicates removable ground, blue marks elevated projections and red marks retained cells. Expanding the mask does not automatically erase its contents.
+Open **更多工具 → 道路范围** to review the mask. Use **补选道路** to include road surface and **排除区域** to exclude non-road areas. Green marks the selected area, dark green indicates removable ground, blue marks elevated projections and red marks retained cells. Outdoor automatic cleanup and smart tools stay within the mask. Expanding the mask does not automatically erase its contents. Manual pixel edits do not expand the road mask used by the passage checker.
 
 **自动清地面** removes supported ground returns. **仅清高处投影** targets high projections with observed ground below, more than 3 m of separation and no intermediate obstacle evidence. A high return by itself is insufficient. Inspect curbs, steps, thin poles, parking areas, vegetation and unobserved patches in the original cloud.
 
-When processing a single dense outdoor scan, GroundBrush rechecks sunlit and blue-green paving that may resemble vegetation. It also checks side roads on the same continuous ground surface. Painted areas need repeated ground returns in each cell and support from surrounding cells. Conflicting layers, drops and missing ground evidence keep cells occupied. Review vegetation, curbs and overhangs before running **通行检查**.
+When processing a single dense outdoor cloud, GroundBrush rechecks sunlit and blue-green paving that may resemble vegetation. It also checks side roads on the same continuous ground surface. Painted areas need repeated ground returns in each cell and support from surrounding cells.
+
+Several passes along one road can leave overlapping height layers in the same PCD. On light gray paving with RGB data, automatic cleanup checks whether the layers gradually merge into the surrounding road. Repeated samples in one cell alone cannot establish continuity. Check steps, curbs, overhangs and unresolved layers in 3D before using **通行检查**. Cleanup leaves the PCD and its registration unchanged. To regenerate the road area on an older map, use **恢复自动** after saving any manual edits you want to keep.
 
 The outdoor refinement checks local surface continuity before testing whether isolated low returns at road edges affect connectivity. The automatic connectivity check uses the built-in vehicle profile. A changed automatic result refreshes its saved mask. Hand-edited masks and explicit imports take priority. Use **恢复自动** to restore the calculated mask and **保存范围** to save it. Mask files are separate from the edited PGM. Keep their header comments when copying them.
 
@@ -82,7 +95,7 @@ The outdoor refinement checks local surface continuity before testing whether is
 
 Press **F8** or click **通行检查**. The read-only window can preview automatic cleanup or examine the current edited grid. Select two points on the map or enter map coordinates. A blue curve is a candidate route. A red straight segment is blocked. Orange indicates limited clearance.
 
-The check uses the centres of the selected cells. The panel shows the evaluated coordinates and final approach angle, measured counterclockwise from map +X. The checker can straighten the approach through a narrow opening and turn earlier near the destination. If a collision-free curve within the lateral limit still lacks clearance, it can adjust the curve locally at the tightest point. The endpoints stay fixed. The checker resamples the full curve and keeps the original result unless the new curve passes the road mask, swept-footprint, turning, offset and clearance checks. Review both the lateral offset and the separate 10 cm clearance result. A failed search does not prove the entire corridor is blocked.
+The check uses the centres of the selected cells. The panel shows the evaluated coordinates and final approach angle, measured counterclockwise from map +X. The checker can straighten the approach through a narrow opening and turn earlier near the destination. If a collision-free curve within the lateral limit lacks clearance, the checker first adjusts the curve locally. If clearance is still insufficient, it uses the same search path to try lining up earlier with the tightest opening. The endpoints stay fixed. The checker resamples the full curve and keeps the original result unless the new curve passes the road mask, swept-footprint, turning, offset and clearance checks. Review both the lateral offset and the separate 10 cm clearance result. A failed search does not prove the entire corridor is blocked.
 
 With **限道路范围** enabled on an automatic indoor mask, a failed two-point search can show a read-only comparison. The checker keeps the same endpoints, vehicle, obstacles and lateral limit while checking the grid without the mask. Markers identify sampled vehicle centres outside the mask. Click a marker to see its coordinates and the lowest return relative to the estimated floor. **回编辑器定位** opens that location in the editor. The scoped check still fails even if the comparison meets the clearance target. Verify the floor and overhead clearance on site. Edited and imported masks skip the comparison.
 
@@ -98,7 +111,8 @@ Under **车身参数**, check the front and rear distances from the reference po
 | Brush diameter | Ctrl + wheel |
 | Switch between mask and map | R |
 | Edit tools, include and exclude | 1–6, 7 and 8 |
-| Pan tool | Esc |
+| Preview scattered cells | 9 |
+| Cancel preview and pan | Esc |
 | Undo and redo | Ctrl + Z, Ctrl + Y |
 | Save current mask or map, save map as | Ctrl + S, Ctrl + Shift + S |
 

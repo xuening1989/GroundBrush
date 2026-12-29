@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -49,7 +50,7 @@ internal sealed class SliceForm : Form {
     readonly CheckBox negative=new CheckBox(),html=new CheckBox();
     readonly bool allowHtml;
     readonly TextBox[] fields=new TextBox[6];
-    readonly Label hint,file,detail,stats,status,title;
+    readonly Label hint,file,detail,stats,status,title,summary;
     readonly Button browse,import,export,preview,save,edit,finish;
     readonly SlicePreview grid=new SlicePreview();
     readonly bool single;
@@ -107,15 +108,21 @@ internal sealed class SliceForm : Form {
         }
         scene.SelectedIndex=0;
         hint=Caption("",20,154,277,76,false,Teal);
+        summary=Caption("",20,286,277,100,true,Ink);
+        var guide=Caption("核对场景和预览后，点右下角的\n「一键生成并优化」。\n\n初版存入 map，优化图存入 output。\n保存后仍可修图。",20,394,277,138);
+        var settings=new List<Control>{negative};
+        Button toggle=null;
+        toggle=ActionButton("更多参数与保存方式",20,231,277,()=>ShowSettings(summary.Visible));
         string[] labels={"分辨率  m / 格","过滤半径  m","高度下限  m","高度上限  m","最少邻点数","平移与旋转  x, y, z, roll, pitch, yaw"};
         for(int i=0;i<6;i++) {
-            int x=20+(i<4?i%2:0)*145,y=i==5?433:231+i/2*67;
-            Caption(labels[i],x,y,i==5?277:130);
+            int x=20+(i<4?i%2:0)*145,y=270+(i==5?3:i/2)*59;
+            settings.Add(Caption(labels[i],x,y,i==5?277:130));
             fields[i]=new TextBox{BorderStyle=BorderStyle.FixedSingle};
             Place(fields[i],x,y+27,i==5?277:130,30,topLeft);
+            settings.Add(fields[i]);
             fields[i].TextChanged+=(s,e)=>Mark();
         }
-        negative.Text="反选高度区间";Place(negative,165,387,138,34,topLeft);
+        negative.Text="反选高度区间";Place(negative,165,411,138,34,topLeft);
         negative.CheckedChanged+=(s,e)=>Mark();
         import=ActionButton("导入 YAML",20,510,130,Import);
         export=ActionButton("另存参数",165,510,132,Export);
@@ -134,10 +141,20 @@ internal sealed class SliceForm : Form {
         save=ActionButton("仅存初版",612,596,128,()=>Run(null,1));
         edit=ActionButton("生成并编辑",752,596,137,()=>Run(null,2));
         finish=ActionButton("一键生成并优化",901,596,177,()=>Run(null,3),true);
+        settings.AddRange(new Control[]{import,export,save,edit});
+        void ShowSettings(bool visible){
+            foreach(var control in settings)control.Visible=visible;
+            guide.Visible=summary.Visible=!visible;
+            toggle.Text=visible?"收起设置":"更多参数与保存方式";
+        }
+        ShowSettings(false);
         source.SelectedIndexChanged+=(s,e)=>{if(!changing&&!busy&&pair!=null){Mark();Run(null,0);}};
         scene.SelectedIndexChanged+=(s,e)=>{
             if(changing||busy)return;
-            if(scene.SelectedIndex==3&&custom==null){Import();return;}
+            if(scene.SelectedIndex==3){
+                ShowSettings(true);
+                if(custom==null){Import();return;}
+            }
             ChangePreset();
         };
         FormClosing+=(s,e)=>{if(busy){cancel.Cancel();e.Cancel=true;status.Text="正在结束制图…";}};
@@ -184,6 +201,7 @@ internal sealed class SliceForm : Form {
     void Mark(){
         if(changing)return;
         ready=null;grid.Set(null);stats.Text="";detail.Text="初版预览";
+        summary.Text=$"分辨率    {fields[0].Text} m / 格\n{(negative.Checked?"排除高度":"切割高度")}    {fields[2].Text} ～ {fields[3].Text} m\n过滤半径    {fields[1].Text} m";
         status.ForeColor=Teal;status.Text="参数有变化，点击重新预览或直接生成。";
     }
     void ChangePreset(){

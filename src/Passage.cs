@@ -227,12 +227,12 @@ internal sealed partial class Passage {
         return original;
     }
     // 仅在原折线没有满足净空的解时，复用同一次搜索的点。引导点仍须经完整平滑和扫掠。
-    List<PointF> AlignPassage(List<PointF> cells,Segment axis,double spacing) {
+    List<PointF> AlignPassage(List<PointF> cells,Segment axis,double spacing,PointF? focus=null) {
         int last=cells.Count-1,tail=last;
         double diameter=2*Car.Round/r;
         double narrow=Car.Round+Math.Max(0,Vehicle.Clearance-Car.Padding);
         double Gap(int i)=>Field.Dist[Cell(cells[i])];
-        if(Gap(last)<narrow){
+        if(!focus.HasValue&&Gap(last)<narrow){
             // 从车身外接直径的 1～8 倍内寻找提前转向的位置。只取可行集合中的实际点。
             var entries=new List<int>();
             bool buffered=false;
@@ -261,7 +261,9 @@ internal sealed partial class Passage {
             int n=0;
             for(int j=left;j<i;j++)if(Gap(j)<=min+.5*r){x+=cells[j].X;y+=cells[j].Y;n++;}
             var mid=new PointF((float)(x/n),(float)(y/n));
-            double reach=1.5*diameter;
+            // 连续窄口的引导段可能重叠。重试时只对准最紧处，将两侧过渡距离加倍。
+            if(focus.HasValue&&Length(mid,focus.Value)>diameter)continue;
+            double reach=(focus.HasValue?3:1.5)*diameter;
             if(Length(mid,cells[first])<=reach||Length(mid,cells[tail])<=reach)continue;
             while(left>first&&Length(cells[left-1],mid)<reach)left--;
             while(i<tail&&Length(cells[i],mid)<reach)i++;
@@ -269,6 +271,7 @@ internal sealed partial class Passage {
             line.Add(axis.Shift(mid,-diameter));
             line.Add(axis.Shift(mid,diameter));
             first=i;
+            if(focus.HasValue)break;
         }
         if(first==0&&tail==last)return null;
         for(int j=first;j<=tail;j++)line.Add(cells[j]);
@@ -303,8 +306,6 @@ internal sealed partial class Passage {
         // 直线可走但较近时只在限宽内寻找更宽松的替代线。
         if(Car.Offset>0)TryRoute(true);
         if(!bandOnly&&result.Route==null)TryRoute(false);
-        if(result.InBand&&!result.Route.Buffer&&result.Route.Tight>=0)
-            result.Route=ImproveClearance(result.Route,axis,result.Limit,spacing);
         return result;
 
         void TryRoute(bool limited){
@@ -312,13 +313,23 @@ internal sealed partial class Passage {
             if(cells==null)return;
             if(Fit(cells,limited))return;
             var aligned=AlignPassage(cells,axis,spacing);
-            if(aligned!=null)Fit(aligned,limited);
+            if(aligned!=null&&Fit(aligned,limited))return;
+            if(!result.InBand||result.Route.Tight<0)return;
+            result.Route=ImproveClearance(result.Route,axis,result.Limit,spacing);
+            if(!limited||result.Route.Buffer)return;
+            var approach=AlignPassage(cells,axis,spacing,result.Route.Line[result.Route.Tight]);
+            if(approach!=null)Fit(approach,limited,refine:true);
         }
-        bool Fit(List<PointF> cells,bool limited){
+        bool Fit(List<PointF> cells,bool limited,bool refine=false){
             var samples=Resample(cells,spacing);
             foreach(double sigma in new[]{.47,.34,.26,.20,.56}) {
                 var trial=Inspect(Smooth(samples,sigma,spacing),axis,false);
                 if(!trial.Clear||trial.Curvature>1/Car.Turn||limited&&!result.Within(trial.Deviation))continue;
+                // 新的接入线只微调第一条能避碰的曲线，失败时保留原结果。
+                if(refine&&!trial.Buffer){
+                    trial=ImproveClearance(trial,axis,result.Limit,spacing);
+                    refine=false;
+                }
                 if(result.Route!=null&&!trial.Buffer)continue;
                 result.Route=trial;
                 if(!trial.Buffer)continue;

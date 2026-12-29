@@ -32,6 +32,8 @@ public sealed class MainForm : Form {
     List<Review> clusters;
     int focus=-1;
     bool treeReview;
+    bool more;
+    int ExtraHeight=>more?46:0;
     string htmlProgress;
     string status="拖入点云生成地图，或打开已有的 PGM。所有计算均在本机完成。";
     static readonly Color Ink=Color.FromArgb(19,43,55), Muted=Color.FromArgb(84,108,119),
@@ -40,7 +42,7 @@ public sealed class MainForm : Form {
     readonly Dictionary<(float,bool),Font> fonts=new Dictionary<(float,bool),Font>();
     readonly string mapFolder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"map");
     readonly bool hasMapFolder;
-    readonly string[] tools={"平移","智能画笔","点选连通","智能框选","强制擦除","恢复原图","补选道路","排除区域"};
+    readonly string[] tools={"平移","智能画笔","点选连通","智能框选","强制擦除","恢复原图","补选道路","排除区域","框选残点"};
     internal double Zoom=>zoom;
     internal int FocusIndex=>focus;
     public MainForm(string[] args) {
@@ -196,7 +198,7 @@ public sealed class MainForm : Form {
     }
     void RoadView(bool on) {
         Mode=Tool.Pan;View=on?3:1;dirtyBitmap=true;ClearScan();
-        status=A.Indoor?(on?"室内范围只约束自动清理。可补选或排除区域，强制擦除前请先核实。":"室内手动编辑不限范围。智能画笔保留疑点，确认现场后可用单格强制擦除。"):on?"绿色标出道路，红点是暂保留的占用格。左图俯视按最低点着色，鼠标移到红点可查高度。":"选择智能工具涂抹，或使用自动清地面。";
+        status=A.Indoor?(on?"室内范围只约束自动清理。可补选或排除区域，强制擦除前请先核实。":"室内手动编辑不限范围。智能画笔保留疑点，确认现场后可用单格强制擦除。"):on?"绿色标出道路，红点是暂保留的占用格。左图俯视按最低点着色，鼠标移到红点可查高度。":"智能工具限道路范围。确认路面后用框选残点批量复核，强制擦除和恢复原图可跨范围。";
         Invalidate();
     }
     void SaveRoad() {
@@ -239,21 +241,23 @@ public sealed class MainForm : Form {
             $"原点校准前重合    {A.BeforeHits:N0} / {A.Map.Occupied:N0}\n校准后重合    {A.Hits:N0} / {A.Map.Occupied:N0}\n导出沿用输入 YAML 的坐标和阈值。\n\n"+
             (A.Indoor?"室内模式依据局部地板和周围三维结构识别孤点。自动清理限选定范围，手动工具可跨范围。橙色需复核，红色保留。请确认实际净空后再强制擦除。":
             "自动道路范围根据地势、连通性和可用颜色估计，平坦非道路仍需核对。补选范围不会绕过高度保护。蓝色含地面与超过 3 米的回波，不能区分树冠和雨棚。分类图中橙色需复核，红色保留。")+"\n\n"+
+            "强制擦除和恢复原图可跨道路范围。按 9 框选已核实的路面，检查橙框后点清理选中，Esc 取消。\n"+
             "滚轮缩放，右键平移，双击标题区复位。左侧三维视图拖动旋转。\nCtrl+O 打开，Ctrl+S 在范围页保存范围，在地图页保存到 output，Ctrl+Shift+S 另存为，Ctrl+Z / Y 撤销与重做。R 切换范围和地图，7 补选，8 排除，1–6 切换地图工具，左右方向键定位残留。";
         MessageBox.Show(this,info,"地图与操作说明",MessageBoxButtons.OK,MessageBoxIcon.Information);
     }
     void SetMode(Tool t) {
         if(t==Tool.Erase && !forceWarned) {
-            if(MessageBox.Show(this,"强制擦除会将车辆、墙、台阶和未知格直接涂为空闲。"+
-                (A.Indoor?"室内手动擦除可超出道路范围。":"已加载的道路范围限制仍然生效。")+"仅在确认现场后使用。启用吗？",
+            if(MessageBox.Show(this,"强制擦除可在全图使用，包括道路范围外和手动排除区。车辆、墙、台阶和未知格都会被涂为空闲。确认现场空闲后启用吗？",
                 "强制擦除",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             forceWarned=true;
         }
+        if(Mode==Tool.ResidualBox||t==Tool.ResidualBox)ClearScan();
+        if(t==Tool.Smart||t==Tool.Flood||t==Tool.Box||t==Tool.Include||t==Tool.Exclude)more=true;
         Mode=t;
         if(t==Tool.Include||t==Tool.Exclude)View=3;
         else if(t!=Tool.Pan)View=0;
         dirtyBitmap=true;
-        string[] hints={"拖动平移，滚轮缩放，右键随时平移。","沿路面拖动，画笔仅清理相连的候选格。","单击清理相连的候选格，不受笔径限制。","拖动框选，仅清理框内的候选格。","强制擦除已启用，画笔范围内的障碍与未知格都会变为空闲。","刷过的位置恢复到本次打开的原图。","拖动补选道路。补选不会直接清空障碍。","拖动排除绿地、车位等区域，范围内已擦过的格子会恢复。"};
+        string[] hints={"拖动平移，滚轮缩放，右键随时平移。","沿路面拖动，画笔仅清理相连的候选格。","单击清理相连的候选格，不受笔径限制。","拖动框选，仅清理框内的候选格。","全图强制擦除已启用，画笔内的障碍与未知格都会变为空闲。","可跨道路范围，刷过的位置恢复到本次打开的原图。","拖动补选道路。补选不会直接清空障碍。","拖动排除绿地、车位等区域，范围内已擦过的格子会恢复。","拖框圈住已确认的路面，自动标出散点。核对橙框后点清理选中，Esc 取消。"};
         status=hints[(int)t];Invalidate();
     }
     void ClearScan(){clusters=null;focus=-1;}
@@ -283,19 +287,27 @@ public sealed class MainForm : Form {
         }
     }
     void ClearCurrentGroup(){
+        if(focus<0||View==2)return;
         var item=clusters[focus];
-        if(MessageBox.Show(this,$"只擦除当前标出的 {item.Count} 个占用格。孤点也可能是悬挂物或细小障碍。已确认现场空闲并清理本组吗？",
+        if(Mode!=Tool.ResidualBox&&MessageBox.Show(this,$"只擦除当前标出的 {item.Count} 个占用格。孤点也可能是悬挂物或细小障碍。已确认现场空闲并清理本组吗？",
             "室内孤点复核",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         int changed=Ed.ClearGroup(item);
         Change($"已手动清理 {changed} 格，可按 Ctrl+Z 撤销。");
     }
+    void PreviewResiduals() {
+        var item=Ed.Residuals(start,last);
+        if(item.Count==0){status="框内没有符合条件的孤立残点。可先自动清地面，再框选需要复核的路面。";return;}
+        clusters=new List<Review>{item};focus=0;
+        status=$"橙框选中 {item.Count:N0} 格，尚未擦除。可能含低障碍或悬挂物，请确认现场空闲后点清理选中。重新拖框可改选，Esc 取消。";
+    }
     internal void Scan(bool tree=false) {
+        if(Mode==Tool.ResidualBox)Mode=Tool.Pan;
         clusters=Ed.Scan(tree);treeReview=tree;focus=-1;
         if(clusters.Count==0) {status=tree?"没有待核对的高处投影。":"当前未发现符合条件的残留组。";Invalidate();return;}
         Next(1);
     }
     void Next(int delta) {
-        if(clusters==null||clusters.Count==0)return;
+        if(Mode==Tool.ResidualBox||clusters==null||clusters.Count==0)return;
         focus=(focus+delta+clusters.Count)%clusters.Count;
         var r=clusters[focus];FocusOn(r.Index,r.Cells==null?7:2.6);
         if(r.Cells!=null){
@@ -350,7 +362,7 @@ public sealed class MainForm : Form {
         start=last=Hit(grab);baseX=cx;baseY=cy;baseAngle=angle;basePitch=pitch;
         rotating=ThreeD&&LeftMap.Contains(grab)&&e.Button==MouseButtons.Left;
         panning=!rotating&&(e.Button!=MouseButtons.Left || Mode==Tool.Pan);
-        boxing=!panning&&!rotating&&Mode==Tool.Box;
+        boxing=!panning&&!rotating&&(Mode==Tool.Box||Mode==Tool.ResidualBox);
         if(!panning&&!rotating&&!boxing){Ed.Stroke(start,start,Mode,Radius);dirtyBitmap=true;}
         if(!rotating&&!panning)ClearScan();
         Invalidate();
@@ -382,14 +394,17 @@ public sealed class MainForm : Form {
                 if(!boxing&&Mode!=Tool.Flood&&pos!=last)Ed.Stroke(last,pos,Mode,Radius);
                 last=pos;
             }
-            if(boxing)Ed.Box(start,last);
-            int n=Ed.Commit();
-            if(View==3){
-                dirtyBitmap=true;
-                status=$"{tools[(int)Mode]}  ·  道路范围 {A.RoadCells:N0} 格，清理候选 {A.AutoCount:N0} 格，含高处投影 {A.HighCount:N0} 格。";
-            }else if(n==0&&A.Indoor&&(Mode==Tool.Smart||Mode==Tool.Flood||Mode==Tool.Box)){
-                Change("未找到可安全擦除的格。请用残留检查复核，确认后可手动清理。");
-            }else Change($"{tools[(int)Mode]}处理 {n:N0} 格。");
+            if(Mode==Tool.ResidualBox)PreviewResiduals();
+            else {
+                if(boxing)Ed.Box(start,last);
+                int n=Ed.Commit();
+                if(View==3){
+                    dirtyBitmap=true;
+                    status=$"{tools[(int)Mode]}  ·  道路范围 {A.RoadCells:N0} 格，清理候选 {A.AutoCount:N0} 格，含高处投影 {A.HighCount:N0} 格。";
+                }else if(n==0&&A.Indoor&&(Mode==Tool.Smart||Mode==Tool.Flood||Mode==Tool.Box)){
+                    Change("未找到可安全擦除的格。请用残留检查复核，确认后可手动清理。");
+                }else Change($"{tools[(int)Mode]}处理 {n:N0} 格。");
+            }
         }
         down=panning=rotating=boxing=false;Capture=false;Invalidate();
     }
@@ -410,6 +425,7 @@ public sealed class MainForm : Form {
         else if(e.KeyCode==Keys.R)RoadView(View!=3);
         else if(e.KeyCode==Keys.F8)CheckPassage();
         else if(e.KeyCode==Keys.D7||e.KeyCode==Keys.D8)SetMode(e.KeyCode==Keys.D7?Tool.Include:Tool.Exclude);
+        else if(e.KeyCode==Keys.D9)SetMode(Tool.ResidualBox);
         else if(e.KeyCode>=Keys.D1&&e.KeyCode<=Keys.D6)SetMode((Tool)(e.KeyCode-Keys.D1));
         else if(e.KeyCode==Keys.Right)Next(1);
         else if(e.KeyCode==Keys.Left)Next(-1);
@@ -472,98 +488,124 @@ public sealed class MainForm : Form {
         LabelAt(g,"GroundBrush",64,0,158,60,20,Color.White,true);
         bool compact=U<1190;
         if(!compact||!open)LabelAt(g,Program.VersionText+" 离线版",216,1,102,60,14,Color.FromArgb(155,215,207));
-        string file=open?Path.GetFileName(Files.Pgm)+(Ed.ScopeDirty?"  • 范围未保存":"")+(Ed.MapDirty?"  • 地图未保存":""):"离线地图编辑器";
+        if(!open){
+            Btn(g,htmlProgress==null?"生成三维展示":"生成 HTML 中",U-251,13,125,PickHtml,false,htmlProgress==null,2,34);
+            Btn(g,"操作说明",U-116,13,96,()=>MessageBox.Show(this,
+                "新点云选「PCD 制图」，核对室内外场景后点「一键生成并优化」。软件会自动保存到 output。\n\n已有地图选「打开文件」，载入 PGM 和配套点云。核对道路后自动清理，必要时框选残点，确认通行后保存。\n\n「生成三维展示」可单独导出真彩点云 HTML。","开始使用"),false,true,2,34);
+            return;
+        }
         int fileStart=compact?214:320;
-        if(open||!compact)LabelAt(g,file,fileStart,0,U-716-fileStart,60,14,Color.White,false,1);
+        string file=(Ed.MapDirty?"地图未保存  ·  ":"")+(Ed.ScopeDirty?"范围未保存  ·  ":"")+Path.GetFileName(Files.Pgm);
+        LabelAt(g,file,fileStart,0,U-716-fileStart,60,14,Color.White,false,1);
         Btn(g,htmlProgress==null?"生成三维展示":"生成 HTML 中",U-701,13,118,PickHtml,false,htmlProgress==null,2,34);
-        Btn(g,"PCD 制图",U-573,13,92,NewMap,false,true,1,34);
+        Btn(g,"PCD 制图",U-573,13,92,NewMap,false,true,2,34);
         Btn(g,"打开文件",U-471,13,90,Browse,false,true,2,34);
-        Btn(g,open?"地图信息":"操作说明",U-371,13,90,()=>{
-            if(open)Info();else MessageBox.Show(this,"选择“生成三维展示”可将原版 align 或 origin 点云导出到 html。通过“PCD 制图”可同步生成展示，也可导入切割 YAML。已有 PGM 时，把配套文件放入 map 后打开。首次打开会自动创建道路范围。核对或涂改范围，选择自动清地面，保存时会将 PGM、YAML 和匹配的定位点云放入 output。","操作说明");
-        },false,true,2,34);
-        Btn(g,"另存为…",U-271,13,86,()=>SaveMap(true),false,open,2,34);
-        Btn(g,open&&Ed.Loc!=null?"保存地图三件套":"保存 PGM + YAML",U-175,13,155,()=>SaveMap(),false,open,1,34);
-        Rect(g,Color.White,0,60,U,105);
-        int x=20;
-        void Command(string text,int width,Action f,bool ok,int style=0,bool active=false) {
-            Btn(g,text,x,72,width,f,active,ok,style,34);x+=width+8;
+        Btn(g,"地图信息",U-371,13,90,Info,false,true,2,34);
+        Btn(g,"另存为…",U-271,13,86,()=>SaveMap(true),false,true,2,34);
+        Btn(g,Ed.Loc!=null?"保存地图三件套":"保存 PGM + YAML",U-175,13,155,()=>SaveMap(),false,true,1,34);
+
+        Rect(g,Color.White,0,60,U,105+ExtraHeight);
+        int x=20,y=72;
+        void Command(string text,int width,Action f,bool ok=true,int style=0,bool active=false) {
+            Btn(g,text,x,y,width,f,active,ok,style,34);x+=width+8;
         }
-        Command(open&&A.Indoor?"室内自动清理":"自动清地面",111,()=>Automatic(),open,1);
-        Command("通行检查",90,CheckPassage,open);
-        Command("残留检查",90,()=>Scan(),open);
-        Command("仅清高处投影",110,()=>Automatic(true),open&&Ed.High);
-        if(open&&A.Indoor)Command("清理本组",90,ClearCurrentGroup,focus>=0&&View!=2,3);
-        else Command("树冠复核",90,()=>Scan(true),open);
-        bool any=clusters!=null&&clusters.Count>0;
-        Command("上一处",70,()=>Next(-1),any);Command("下一处",70,()=>Next(1),any);
-        x+=10;
-        Command("撤销",62,()=>Undo(),open&&Ed.CanUndo);Command("重做",62,()=>Undo(true),open&&Ed.CanRedo);
-        if(open){
-            if(U-x>=335)LabelAt(g,$"已编辑 {Ed.Changed:N0} 格",x+2,72,U-x-230,34,14,Accent,true,2);
-            Btn(g,Ed.High?"✓  含高处投影 > 3 m":"不清高处投影",U-218,72,198,()=>{
-                Ed.High=!Ed.High;ClearScan();status="开关仅影响之后的清理操作。已经擦过的格子可撤销或用恢复画笔还原。";
-            },Ed.High,true,0,34);
-        } else {
-            int width=Math.Min(251,U-x-20);
-            Btn(g,single?"仅用所选制图 PCD":"✓  自动匹配同源密集点云",U-20-width,72,width,()=>single=!single,!single,true,0,34);
-        }
-        x=20;
-        bool range=open&&View==3;
-        int tab=U>=1180?94:80;
-        Btn(g,"道路范围",x,119,tab,()=>RoadView(true),range,open);x+=tab+4;
-        Btn(g,"地图编辑",x,119,tab,()=>RoadView(false),open&&!range,open);x+=tab+15;
-        Rect(g,Line,x-8,123,1,24);
-        foreach(int i in range?new[]{0,6,7}:new[]{0,1,2,3,4,5}){
-            int j=i,w=i==0?54:U>=1180?86:74;
-            Btn(g,tools[i],x,119,w,()=>SetMode((Tool)j),Mode==(Tool)i,open,j==4||j==7?3:0);
-            x+=w+5;
-        }
-        if(range){
-            int bw=U>=1180?100:91;
-            Btn(g,"恢复自动",x,119,bw,ResetRoad,false,true);x+=bw+5;
-            Btn(g,"保存范围",x,119,bw,SaveRoad,false,true,1);x+=bw+5;
-        }
+        bool selecting=Mode==Tool.ResidualBox;
+        Command(A.Indoor?"室内自动清理":"自动清地面",112,()=>Automatic(),true,Ed.Changed==0?1:0);
+        Command("框选残点",94,()=>SetMode(Tool.ResidualBox),true,0,selecting);
+        Command("通行检查",94,CheckPassage);
         x+=8;
-        LabelAt(g,"笔径",x,119,40,32,13,Muted);
-        Btn(g,"−",x+42,119,33,()=>SizeBrush(-10),false,open);
-        LabelAt(g,Diameter==0?"单格":$"{Diameter/100.0:0.00} m",x+76,119,82,32,14,Ink,true,1);
-        Btn(g,"＋",x+159,119,33,()=>SizeBrush(10),false,open);
-        Btn(g,"缩小",U-254,119,58,()=>ZoomBy(.75,Point.Empty),false,open);
-        LabelAt(g,$"{zoom:F1}×",U-194,119,62,32,13,Ink,true,1);
-        Btn(g,"放大",U-130,119,55,()=>ZoomBy(1.35,Point.Empty),false,open);
-        Btn(g,"全图",U-70,119,50,()=>ResetCamera(),false,open);
-        Rect(g,Line,0,164,U,1);
+        Command("撤销",62,()=>Undo(),Ed.CanUndo);
+        Command("重做",62,()=>Undo(true),Ed.CanRedo);
+        Command(more?"收起工具":"更多工具",94,()=>{more=!more;if(!more)SetMode(Tool.Pan);},true,0,more);
+        LabelAt(g,$"已编辑 {Ed.Changed:N0} 格"+(Ed.High?"":"  ·  不清高处"),x+4,y,U-x-275,34,13,Accent,true);
+        Btn(g,"缩小",U-254,y,58,()=>ZoomBy(.75,Point.Empty));
+        LabelAt(g,$"{zoom:F1}×",U-194,y,62,32,13,Ink,true,1);
+        Btn(g,"放大",U-130,y,55,()=>ZoomBy(1.35,Point.Empty));
+        Btn(g,"全图",U-70,y,50,()=>ResetCamera());
+
+        bool range=View==3;
+        x=20;y=118;
+        if(more||range){
+            Command("道路范围",88,()=>RoadView(true),true,0,range);
+            Command("地图编辑",88,()=>RoadView(false),true,0,!range);
+            x+=8;
+        }
+        if(range&&!more){
+            Command("调整范围",92,()=>more=true);
+            LabelAt(g,A.Indoor?"绿色是自动清理范围。核对后点「室内自动清理」。":"绿色是自动清理范围。核对后点「自动清地面」，需要修边可调整范围。",x+10,y,U-x-36,34,13,Muted);
+        }else{
+            foreach(int i in range?new[]{0,6,7}:more?new[]{0,1,2,3,4,5}:new[]{0,4,5}){
+                int j=i;
+                Command(tools[j],j==0?58:84,()=>SetMode((Tool)j),true,j==4||j==7?3:0,Mode==(Tool)j);
+            }
+            if(range){
+                Command("恢复自动",94,ResetRoad);
+                Command("保存范围",94,SaveRoad,true,1);
+            }
+            x+=8;
+            if(selecting){
+                bool ready=focus>=0&&View!=2;
+                Command("清理选中",98,ClearCurrentGroup,ready,1);
+                string hint=View==2?"切换到编辑图再确认。":ready?$"橙框 {clusters[focus].Count:N0} 格，核对后清理，Esc 取消。":"在已确认的路面拖框，先预览再清理。";
+                LabelAt(g,hint,x,y,U-x-16,34,13,Accent,true);
+            }else if(Mode==Tool.Erase||Mode==Tool.Restore||Mode==Tool.Smart||Mode==Tool.Include||Mode==Tool.Exclude){
+                LabelAt(g,"笔径",x,y,40,34,13,Muted);x+=40;
+                Command("−",33,()=>SizeBrush(-10));
+                LabelAt(g,Diameter==0?"单格":$"{Diameter/100.0:0.00} m",x,y,74,34,14,Ink,true,1);x+=82;
+                Command("＋",33,()=>SizeBrush(10));
+                if(!more)LabelAt(g,Mode==Tool.Erase?"全图生效，真实障碍也会被擦除。":"还原到本次打开时的栅格。",x+10,y,U-x-30,34,13,Mode==Tool.Erase?Renderer.Red:Muted);
+            }else if(!more){
+                string tip=View==2?"当前查看原图，请切回编辑图再修改。":Ed.Changed==0?"对照点云核实路面。可自动清理，或框选需要复核的残点。":
+                    Ed.MapDirty?"路面有零散黑点可框选残点。复核通行后，点右上角保存。":"地图已保存。可检查通行，手工修改后请再次保存。";
+                LabelAt(g,tip,x+10,y,U-x-36,34,13,Muted);
+            }
+        }
+        if(more){
+            x=20;y=164;
+            Command("残留检查",90,()=>Scan());
+            Command("仅清高处投影",110,()=>Automatic(true),Ed.High);
+            bool any=!selecting&&focus>=0;
+            if(A.Indoor)Command("清理本组",90,ClearCurrentGroup,any&&View!=2,3);
+            else Command("树冠复核",90,()=>Scan(true));
+            Command("上一处",70,()=>Next(-1),any);Command("下一处",70,()=>Next(1),any);
+            Btn(g,Ed.High?"✓  含高处投影 > 3 m":"不清高处投影",U-218,y,198,()=>{
+                Ed.High=!Ed.High;ClearScan();status="开关仅影响之后的清理操作。已经擦过的格子可撤销或用恢复画笔还原。";
+            },Ed.High);
+        }
+        Rect(g,Line,0,164+ExtraHeight,U,1);
     }
     void Empty(Graphics g) {
-        int x=U/2,y=(V+134)/2;
-        Round(g,Color.White,new RectangleF(40,192,U-80,V-263),14,Line);
-        using(var p=new Pen(Accent,2.8f)) {
-            for(int i=0;i<3;i++)g.DrawLines(p,new[]{new Point(x-33,y-80+i*11),new Point(x,y-97+i*11),new Point(x+33,y-80+i*11),new Point(x,y-63+i*11),new Point(x-33,y-80+i*11)});
+        int x=(U-872)/2,y=(V-340)/2;
+        LabelAt(g,"从哪里开始？",x,y,872,45,26,Ink,true);
+        LabelAt(g,"可直接拖入文件。所有处理都在这台电脑上完成。",x,y+47,872,30,14,Muted);
+        for(int i=0;i<2;i++){
+            int a=x+i*446;
+            Round(g,Color.White,new RectangleF(a,y+96,426,220),12,Line);
+            LabelAt(g,i==0?"从点云生成地图":"编辑已有地图",a+24,y+118,380,35,19,Ink,true);
+            LabelAt(g,i==0?"选择 PCD，核对室内外场景。":"打开 PGM，按提示匹配点云和 YAML。",a+24,y+163,380,26,14,Muted);
+            LabelAt(g,i==0?"点「一键生成并优化」，结果保存在 output。":"检查路面，框选残点后可整批清理。",a+24,y+191,380,26,14,Muted);
         }
-        LabelAt(g,"拖入点云制图，或打开已有地图",0,y-27,U,45,25,Ink,true,1);
-        LabelAt(g,"自动推荐室内外参数   ·   支持原始点云与 _loc 配对   ·   可直接导入切割 YAML",0,y+22,U,29,14,Muted,false,1);
-        int start=x-(hasMapFolder?279:184);
-        Btn(g,"从 PCD 制图",start,y+65,176,NewMap,false,true,1,42);
-        Btn(g,"选择地图文件",start+190,y+65,176,Browse,false,true,0,42);
-        if(hasMapFolder)Btn(g,"打开 map 中的地图",start+380,y+65,176,()=>OpenFiles(new[]{mapFolder}),false,true,0,42);
-        if(V-122>y+112)LabelAt(g,"初版存入 map   /   范围存入 roi   /   优化结果存入 output   /   三维展示存入 html",0,V-122,U,31,13,Muted,false,1);
+        Btn(g,"PCD 制图",x+24,y+248,154,NewMap,false,true,1,42);
+        Btn(g,"打开文件",x+470,y+248,142,Browse,false,true,0,42);
+        if(hasMapFolder)Btn(g,"打开 map 中的地图",x+622,y+248,178,()=>OpenFiles(new[]{mapFolder}),false,true,0,42);
+        Btn(g,single?"仅用所选制图 PCD":"✓  自动匹配同源密集点云",x,y+337,224,()=>single=!single,!single,true,0,34);
     }
-
     void PanelHead(Graphics g,Rectangle r,bool left) {
-        Round(g,Color.White,new RectangleF(r.X-1,178,r.Width+2,r.Bottom-176),8,Line);
-        LabelAt(g,left?"点云":View==3?"道路范围":"占据栅格",r.X+13,180,left?55:85,43,15,Ink,true);
+        int y=r.Y-43;
+        Round(g,Color.White,new RectangleF(r.X-1,y-2,r.Width+2,r.Height+47),8,Line);
+        LabelAt(g,left?"点云":View==3?"道路范围":"占据栅格",r.X+13,y,left?55:85,43,15,Ink,true);
         if(left){
-            LabelAt(g,(A.Indoor?"室内":A.Detail!=null?"双点云":A.Sparse?"稀疏点云":"实测点云")+(" · "+(Ed.ScopeDirty?"范围未保存":A.Range.Origin)),r.X+70,180,r.Width-254,43,12,Accent,true);
-            Btn(g,"俯视",r.Right-176,186,70,()=>{ThreeD=false;ResetOrbit();},!ThreeD,true,0,29);
-            Btn(g,"三维旋转",r.Right-100,186,88,()=>{ThreeD=true;ResetOrbit();status="左图拖动旋转，右键平移，滚轮缩放。请在右图编辑。";},ThreeD,true,0,29);
+            LabelAt(g,(A.Indoor?"室内":A.Detail!=null?"双点云":A.Sparse?"稀疏点云":"实测点云")+(" · "+(Ed.ScopeDirty?"范围未保存":A.Range.Origin)),r.X+70,y,r.Width-254,43,12,Accent,true);
+            Btn(g,"俯视",r.Right-176,y+6,70,()=>{ThreeD=false;ResetOrbit();},!ThreeD,true,0,29);
+            Btn(g,"三维旋转",r.Right-100,y+6,88,()=>{ThreeD=true;ResetOrbit();status="左图拖动旋转，右键平移，滚轮缩放。请在右图编辑。";},ThreeD,true,0,29);
         } else if(View==3) {
-            LabelAt(g,$"{A.RoadCells:N0} 格　·　{A.RoadCells*A.R*A.R:N1} m²",r.X+96,180,r.Width-302,43,13,Accent,true);
-            LabelAt(g,Ed.Changed>0?$"范围内仍占用 {images.Remaining:N0} 格":$"可清 {A.AutoCount:N0}　高处 {A.HighCount:N0}",r.Right-206,180,194,43,12,Ink,false,2);
+            LabelAt(g,$"{A.RoadCells:N0} 格　·　{A.RoadCells*A.R*A.R:N1} m²",r.X+96,y,r.Width-302,43,13,Accent,true);
+            LabelAt(g,Ed.Changed>0?$"范围内仍占用 {images.Remaining:N0} 格":$"可清 {A.AutoCount:N0}　高处 {A.HighCount:N0}",r.Right-206,y,194,43,12,Ink,false,2);
         } else {
-            LabelAt(g,$"{A.W} × {A.H}   /   {A.R*100:G4} cm",r.X+100,180,r.Width-342,43,12,Muted);
+            LabelAt(g,$"{A.W} × {A.H}   /   {A.R*100:G4} cm",r.X+100,y,r.Width-342,43,12,Muted);
             for(int i=0;i<3;i++) {
                 int mode=i;
-                Btn(g,new[]{"编辑图","分类","原图"}[i],r.Right-225+i*72,186,66,()=>{View=mode;dirtyBitmap=true;},View==mode,true,0,29);
+                Btn(g,new[]{"编辑图","分类","原图"}[i],r.Right-225+i*72,y+6,66,()=>{View=mode;dirtyBitmap=true;},View==mode,true,0,29);
             }
         }
     }
@@ -581,7 +623,7 @@ public sealed class MainForm : Form {
         g.InterpolationMode=z*D>=1?InterpolationMode.NearestNeighbor:InterpolationMode.HighQualityBilinear;
         g.PixelOffsetMode=PixelOffsetMode.Half;
         g.DrawImage(bitmap,new RectangleF(ox,oy,(float)(z*A.W),(float)(z*A.H)));
-        if(focus>=0 && (!A.Indoor||View!=2)) {
+        if(focus>=0 && (View!=2||clusters[focus].Cells==null)) {
             var item=clusters[focus];
             using(var p=new Pen(Color.FromArgb(241,99,31),2)){
                 void Frame(int k,float size){
@@ -637,11 +679,11 @@ public sealed class MainForm : Form {
             Point p=Hit(cursor);
             if(p.X>=0&&p.X<A.W&&p.Y>=0&&p.Y<A.H){
                 int k=p.Y*A.W+p.X;
-                string name=!A.InEditArea(k)?"道路范围外":Ed.Pixels[k]!=A.Map.Pixels[k]?"已擦除":
+                string name=Ed.Pixels[k]!=A.Map.Pixels[k]?"已擦除":
                     A.Class[k]==Kind.Isolated?"室内孤点":
                     A.Class[k]==Kind.Solid?"保留":A.Class[k]==Kind.Check?"需复核":A.Class[k]==Kind.High?"高处投影":
                     A.Class[k]==Kind.Ground?"地面":A.Map.IsFree(Ed.Pixels[k])?"原始空闲":"未知";
-                if(A.Indoor&&A.Allowed[k]==0)name+=" · 仅手动";
+                if(A.Allowed[k]==0)name+=A.Indoor?" · 仅手动":" · 道路范围外";
                 hover=$"列 {p.X}   行 {p.Y}    {name}";
                 if(Analysis.Finite(A.Bottom[k])&&Analysis.Finite(A.Floor[k]))
                     hover+=$"   相对高度 {(A.Bottom[k]-A.Floor[k])*100:F1} ～ {(A.Top[k]-A.Floor[k])*100:F1} cm";
@@ -661,9 +703,9 @@ public sealed class MainForm : Form {
         Header(g);
         if(Ed==null)Empty(g);
         else {
-            int w=(U-56)/2,h=V-224-101;
+            int w=(U-56)/2,top=223+ExtraHeight,h=V-top-102;
             if(h>10&&w>10) {
-                LeftMap=new Rectangle(19,223,w,h);RightMap=new Rectangle(35+w,223,w,h);
+                LeftMap=new Rectangle(19,top,w,h);RightMap=new Rectangle(35+w,top,w,h);
                 if(dirtyBitmap&&View!=2){if(View==3)images.RefreshRoad();else images.Refresh(View==1);dirtyBitmap=false;}
                 PanelHead(g,LeftMap,true);PanelHead(g,RightMap,false);
                 PaintMap(g,LeftMap,true);PaintMap(g,RightMap,false);Footer(g);

@@ -58,6 +58,31 @@ static class PassageTests {
         Console.WriteLine("PASS 车身边距、软膨胀、斜距、未知、道路范围及只读对照、反色图");
         Approach(car);
         LocalClearance(car);
+        AngledPassage(car);
+    }
+    static void AngledPassage(Vehicle car){
+        // 斜向通道内有三个交错凸起。局部避碰后仍需提前摆正，才能留出两侧净空。
+        const int w=112,h=120,a=20*w+30,b=100*w+78;
+        var raw=Enumerable.Repeat((byte)254,w*h).ToArray();
+        for(int y=8;y<112;y++){
+            int center=y*w+18+(int)Math.Round(.6*y);
+            raw[center-13]=raw[center+10]=0;
+        }
+        raw[54*w+54]=raw[60*w+56]=raw[66*w+58]=0;
+        var map=new Map{W=w,H=h,Resolution=.08,Pixels=raw,Free=.25,Occ=.65};
+        var before=(byte[])raw.Clone();
+        var grid=new Passage(map,raw,null,car);
+        foreach(int start in new[]{a,b}){
+            int end=start==a?b:a;
+            var t=grid.Check(start,end);
+            Require(t.InBand&&t.Route.Clear&&t.Route.Buffer&&t.Route.Curvature<=1/car.Turn&&
+                t.Route.Line.First()==grid.XY(start)&&t.Route.Line.Last()==grid.XY(end),"斜向窄口双向净空或端点错误");
+        }
+        Require(raw.SequenceEqual(before),"通行检查修改了斜向通道");
+        raw[60*w+51]=0;
+        var blocked=new Passage(map,raw,null,car).Check(a,b);
+        Require(!blocked.InBand||!blocked.Route.Buffer,"斜向窄口新增障碍后仍误报限宽内净空通过");
+        Console.WriteLine("PASS 斜向窄口双向净空、固定端点、原图保护及新增障碍");
     }
     static void LocalClearance(Vehicle car){
         // 两侧交错占用，原平滑曲线能避碰，但车角距障碍不足 10 cm。

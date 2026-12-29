@@ -119,13 +119,49 @@ class Behavior {
         File.WriteAllBytes(roi,Encoding.ASCII.GetBytes("P5\n170 136\n255\n").Concat(permit).ToArray());
         var restricted=new Editor(Inputs.Parse(new[]{path,roi}).Analyze());
         Check(restricted.Auto()==1&&restricted.Pixels[top]==254,"道路范围内清除");
-        restricted.Stroke(new Point(40,40),new Point(40,40),Tool.Erase,3);
-        Check(restricted.Commit()==0&&restricted.Pixels[ground]==0,"强制笔越界");
+        var outside=new Point(40,40);
+        foreach(var tool in new[]{Tool.Smart,Tool.Flood})restricted.Stroke(outside,outside,tool,3);
+        restricted.Box(new Point(37,37),new Point(43,43));
+        Check(restricted.Commit()==0&&restricted.Pixels[ground]==0,"智能工具越过室外道路范围");
+        restricted.Stroke(outside,outside,Tool.Erase,0);
+        Check(restricted.Commit()==1&&restricted.Pixels[ground]==254&&restricted.Manual==1,"范围外单格强制擦除");
+        restricted.Stroke(outside,outside,Tool.Include,0);restricted.Commit();
+        Check(restricted.Manual==0&&restricted.Pixels[ground]==254,"补选改变已擦像素或覆盖计数");
+        restricted.History(false);
+        Check(restricted.Manual==1&&restricted.A.Allowed.SequenceEqual(permit),"撤销补选未恢复计数");
+        restricted.Stroke(outside,outside,Tool.Restore,0);
+        Check(restricted.Commit()==1&&restricted.Pixels[ground]==0&&restricted.Manual==0,"范围外单格恢复");
+        restricted.History(false);Check(restricted.Pixels[ground]==254,"撤销恢复");
+        restricted.History(true);Check(restricted.Pixels[ground]==0&&!restricted.CanRedo,"重做恢复");
+        restricted.History(false);restricted.History(false);
         restricted.History(false);Check(restricted.Pixels.SequenceEqual(pixels),"道路范围与撤销");
+        var gray=new Point(100,89);
+        restricted.Stroke(gray,gray,Tool.Erase,0);restricted.Commit();
+        Check(restricted.Pixels[89*W+100]==254,"手工覆盖未知格");
+        restricted.Stroke(gray,gray,Tool.Restore,0);restricted.Commit();
+        Check(restricted.Pixels.SequenceEqual(pixels)&&restricted.A.Allowed.SequenceEqual(permit),"未知格原灰度或范围变化");
+        // 墙只框住一段，低障碍和缺测与目标同框，确认清理时只能使用预览清单。
+        var preview=new Editor(a);
+        preview.Auto();
+        var clean=(byte[])preview.Pixels.Clone();
+        foreach(var p in new[]{outside,new Point(46,40),new Point(47,40),new Point(39,48),new Point(40,48),new Point(41,48)})
+            preview.Stroke(p,p,Tool.Restore,0);
+        preview.Commit();
+        var priorBox=(byte[])preview.Pixels.Clone();
+        Check(preview.Residuals(new Point(46,40),new Point(46,40)).Count==0,"框边截断相邻残点");
+        var selection=preview.Residuals(new Point(107,89),new Point(35,35));
+        Check(selection.Cells.OrderBy(i=>i).SequenceEqual(new[]{ground,40*W+46,40*W+47})&&
+            preview.Pixels.SequenceEqual(priorBox),"预览误选或改图");
+        Check(preview.ClearGroup(selection)==3,"清理数量");
+        foreach(var k in selection.Cells)Check(preview.Pixels[k]==clean[k],"残点未清理");
+        var applied=(byte[])preview.Pixels.Clone();
+        Check(applied.Where((value,k)=>value!=priorBox[k]).Count()==3,"误擦未选格");
+        preview.History(false);Check(preview.Pixels.SequenceEqual(priorBox),"撤销未恢复整批处理");
+        preview.History(true);Check(preview.Pixels.SequenceEqual(applied),"重做未恢复整批处理");
         Fails(()=>e.Save(Name("不可用.roi.pgm")));
         Text(Name("尺寸错误.roi.pgm"),"P2\n2 1\n255\n0 255");
         Fails(()=>Inputs.Parse(new[]{path,Name("尺寸错误.roi.pgm")}).Analyze());
-        Console.WriteLine("PASS 道路范围、强制笔边界、撤销和尺寸错误");
+        Console.WriteLine("PASS 全图手工擦除、智能边界、残点预览与批量确认、完整撤销重做和尺寸错误");
         Console.WriteLine("PASS 斜坡、薄杆、80 mm、低枝、树冠、缺观测、墙、台阶、灰格、人工编辑、重做、保护与保存");
     }
     static void Indoor() {
@@ -377,6 +413,56 @@ class Behavior {
             Check(!clear(x,y),"重叠的双层路面被自动清理");
         Console.WriteLine("PASS 暖色和蓝绿色铺装、支路、绿化裸土、高台、落差、双层回波与高低障碍");
     }
+    static void RepeatedPaving() {
+        // 往返轨迹在中段逐渐分离，两端重新重合。在两层之间另放低台，防止只按高度或密度清空。
+        const int w=224,h=96;
+        foreach(string scene in new[]{"往返","三层","台阶","复制点"}) {
+            var map=new Map{W=w,H=h,Resolution=.08,Pixels=new byte[w*h],Free=.25,Occ=.65,Occupied=w*h,Indoor=false,
+                FileName=Path.GetFullPath(Name(scene+".pgm")),Text="resolution: 0.08\norigin: [0, 0, 0]\n"};
+            string pcd=Name(scene+".pcd");
+            using(var data=new MemoryStream())
+            using(var writer=new BinaryWriter(data)){
+                for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                    if(scene=="往返"&&x==95&&y==65){map.Pixels[y*w+x]=205;map.Occupied--;continue;}
+                    void point(double dz,double u,double v) {
+                        writer.Write((float)((x+.5+u)*.08));writer.Write((float)((h-y-.5+v)*.08));
+                        writer.Write((float)(x*.001+dz));writer.Write(0x929292);
+                    }
+                    double gap=scene=="台阶" ? (x>=76&&x<=146?.12:0) : .004*Math.Max(0,Math.Min(35,Math.Min(x-54,170-x)));
+                    for(int j=0;j<4;j++){
+                        double u=scene=="复制点"?0:-.30+.18*j,z=scene=="复制点"?0:.001*j;
+                        point(z,u,-u);point(gap+z,u,u);
+                        if(scene=="三层"&&j<3)point(gap*.5+z,-u,u);
+                    }
+                    if(scene!="往返")continue;
+                    if(x>=103&&x<119&&y>=30&&y<45){point(.08,.1,.1);point(.082,-.12,-.12);}
+                    if(x>=80&&x<=120&&y==84)point(-.115,0,0);
+                    if(x==112&&y==10)point(.08,0,0);
+                    if(x==112&&y==20)point(1.2,0,0);
+                    if(x==96&&y==45)point(4,0,0);
+                }
+                using(var file=File.Create(pcd)){
+                    var header=Encoding.ASCII.GetBytes("FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nPOINTS "+data.Length/16+"\nDATA binary\n");
+                    file.Write(header,0,header.Length);data.Position=0;data.CopyTo(file);
+                }
+            }
+            var e=new Editor(new Analysis(map,pcd)){High=false};e.Auto();
+            bool clear(int x,int y)=>e.Pixels[y*w+x]==254;
+            if(scene=="台阶"||scene=="复制点"){
+                for(int x=80;x<140;x++)Check(!clear(x,56),scene+"被当作往返路面");
+                continue;
+            }
+            for(int x=54;x<=170;x++)Check(clear(x,56),scene+"连续地面中断，列 "+x);
+            if(scene!="往返")continue;
+            Check(!clear(96,45),"关闭高处投影时误擦");
+            e.High=true;e.Auto();
+            Check(clear(96,45)&&e.Pixels[65*w+95]==205,"高处投影或缺测格处理异常");
+            Check(!clear(112,10)&&!clear(112,20),"夹层孤点或细杆误擦");
+            for(int x=80;x<=120;x++)Check(!clear(x,84),"连续低边误擦");
+            for(int y=30;y<45;y++)for(int x=103;x<119;x++)Check(!clear(x,y),"双层间低台误擦");
+        }
+        Console.WriteLine("PASS 往返重叠、三层汇合、重复点、低台、低边、缺测及高处开关");
+    }
     static void HtmlPages(){
         string name="彩色 & 样例_align";
         string source=Name(name+".pcd"),loc=Name(name+"_loc.pcd");
@@ -481,6 +567,14 @@ class Behavior {
                 Check(button.Enabled,"切图窗口预览超时");
             }
             WaitReady();
+            var advanced=f.Controls.OfType<Button>().Single(b=>b.Text=="更多参数与保存方式");
+            Check(!button.Visible&&!f.Controls.OfType<TextBox>().Any(t=>t.Visible),"初次制图未收起参数");
+            advanced.PerformClick();
+            var fields=f.Controls.OfType<TextBox>().ToArray();
+            Check(button.Visible&&fields.Length==6&&fields.All(t=>t.Visible),"展开参数或保存选项失败");
+            fields[0].Text="0.073";advanced.PerformClick();
+            Check(!button.Visible&&fields[0].Text=="0.073"&&f.Controls.OfType<Label>().Any(l=>l.Visible&&l.Text.Contains("0.073")),"收起丢失手改参数");
+            advanced.PerformClick();
             select.SelectedIndex=2;WaitReady();
             using(var shot=new Bitmap(f.Width,f.Height))f.DrawToBitmap(shot,new Rectangle(Point.Empty,shot.Size));
             var expected=Slicer.Cut(Cloud.Load(dense),outdoor);
@@ -541,11 +635,26 @@ class Behavior {
             var ed=f.Ed;
             var a=ed.A;
             Draw("overview");
+            Click("更多工具");
             Click("仅清高处投影");
             Check(ed.Changed==a.HighCount&&ed.Changed>0,"仅清高处投影");
             Click("撤销");Check(ed.Changed==0,"仅清高处后撤销");
             Click("自动清地面");
             Check(ed.Changed==a.AutoCount&&ed.Changed>0,"自动按钮");
+            Click("收起工具");
+            var restored=new Point(40,40);
+            ed.Stroke(restored,restored,Tool.Restore,0);ed.Commit();
+            f.FocusOn(40*a.W+40,3);Click("框选残点");
+            var c=new Point(f.RightMap.X+f.RightMap.Width/2,f.RightMap.Y+f.RightMap.Height/2);
+            Swipe(new Point(c.X-22,c.Y-22),new Point(c.X+22,c.Y+22));
+            Check(f.FocusIndex==0&&ed.Changed==a.AutoCount-1,"框选没有预览或提前擦除");
+            Invoke("OnKeyDown",new KeyEventArgs(Keys.Escape));
+            Check(f.FocusIndex<0&&ed.Changed==a.AutoCount-1,"取消预览改图");
+            Invoke("OnKeyDown",new KeyEventArgs(Keys.D9));Swipe(c,c);
+            Click("清理选中");Check(ed.Changed==a.AutoCount&&f.FocusIndex<0,"框选残点确认失败");
+            Click("撤销");Click("撤销");
+            Check(ed.Changed==a.AutoCount,"批量清理及恢复原图的历史记录错误");
+            Click("平移");Click("全图");Click("更多工具");
             Mouse("Move",new Point(5,5),MouseButtons.None);
             Draw("clean");
             var first=a.Map.NextOutput();
@@ -588,9 +697,9 @@ class Behavior {
             Check(ed.Changed==1&&ed.Pixels[k]==a.Map.Blank,"单格智能画笔扩大到周围格");
             Click("撤销");Click("点选连通");Swipe(center,center);
             Check(ed.Changed>1,"单格档误限制点选连通");
-            Click("撤销");Click("＋");
+            Click("撤销");Click("智能画笔");Click("＋");
             Check(f.Diameter>0,"未退出单格档");f.Diameter=180;
-            Click("智能画笔");Swipe(center,end);int n=ed.Changed;Check(n>0,"智能画笔");
+            Swipe(center,end);int n=ed.Changed;Check(n>0,"智能画笔");
             Click("恢复原图");Swipe(center,end);Check(ed.Changed<n,"恢复画笔");
             Click("智能框选");Swipe(new Point(center.X-100,center.Y-90),new Point(center.X+105,center.Y+80));
             Check(ed.Changed>n,"框选");
@@ -642,7 +751,7 @@ class Behavior {
         try {
             Application.EnableVisualStyles();
             Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();HtmlPages();ExportBundle();
-            EdgeEvidence();OutdoorPavement();PassageTests.Synthetic();
+            EdgeEvidence();OutdoorPavement();RepeatedPaving();PassageTests.Synthetic();
             File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
             Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});
             return 0;

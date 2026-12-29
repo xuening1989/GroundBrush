@@ -63,9 +63,9 @@ internal sealed class Renderer : IDisposable {
         for(int i=0;i<buffer.Length;i++) {
             byte v=E.Pixels[i];
             if(!overlay)buffer[i]=Gray(v);
-            else if(!A.InEditArea(i)&&A.Class[i]!=Kind.Empty)buffer[i]=RGB(0x586977);
             else if(A.Map.Pixels[i]!=v)
-                buffer[i]=A.Class[i]==Kind.High?RGB(0x8bb8fa):(A.Class[i]==Kind.Ground||A.Class[i]==Kind.Isolated)?RGB(0x85d9c6):RGB(0xb69bec);
+                buffer[i]=E.OverrideAt(i)?RGB(0xb69bec):A.Class[i]==Kind.High?RGB(0x8bb8fa):RGB(0x85d9c6);
+            else if(!A.InEditArea(i)&&A.Class[i]!=Kind.Empty)buffer[i]=RGB(0x586977);
             else switch(A.Class[i]) {
                 case Kind.Isolated:case Kind.Ground:buffer[i]=green;break;
                 case Kind.High:buffer[i]=blue;break;

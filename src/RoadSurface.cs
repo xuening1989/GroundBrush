@@ -53,6 +53,7 @@ public sealed partial class Analysis {
         if(!Sparse && string.IsNullOrEmpty(Detail) && TryExtendMeasuredEdges(road,gap,vegetation,support,width/10,near)) {
             RecoverPavement(road,near,envelope,vegetation,support,gap,r0,width/10);
             RecoverPavement(road,near,envelope,vegetation,support,gap,r0,width/10,true);
+            RecoverOverlap(road,vegetation,support,gap);
         }
         return road;
     }
