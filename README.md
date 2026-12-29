@@ -50,7 +50,7 @@ Choose **仅存初版** to save just the first PGM and YAML, or **生成并编�
 
 ## Standalone 3D viewer
 
-Click **生成三维展示** and select an original `*_align.pcd` with an `rgb` or `rgba` field. You can export a page without creating a map. The viewer contains the original coordinates and colors, renders fewer points during movement, then restores full detail. Indoor views hide the ceiling initially. Choose **全高度** to show all heights.
+Click **生成三维展示** and select an original `*_align.pcd` or `*_origin.pcd` with an `rgb` or `rgba` field. Both names also work for export during map creation. For example, `park_origin.pcd` produces `html/park_origin.html` and pairs with `park_origin_loc.pcd` when available. You can also export a page without creating a map. The viewer loads the original coordinates and colors in blocks, draws fewer points during movement, then restores full detail. Indoor views hide the ceiling initially. Choose **全高度** to show all heights.
 
 Open the HTML in a recent Edge or Chrome browser. Rotate, pan, zoom, adjust point size or height limits, change color modes, measure distances, or export a PNG. Measurements are approximate. Regenerating a page updates the app-generated file with that base name, so use distinct names for different sites.
 
@@ -74,13 +74,15 @@ Open **道路范围** to review the mask. Use **补选道路** to include road s
 
 **自动清地面** removes supported ground returns. **仅清高处投影** targets high projections with observed ground below, more than 3 m of separation and no intermediate obstacle evidence. A high return by itself is insufficient. Inspect curbs, steps, thin poles, parking areas, vegetation and unobserved patches in the original cloud.
 
+When processing a single dense outdoor scan, GroundBrush rechecks sunlit and blue-green paving that may resemble vegetation. It also checks side roads on the same continuous ground surface. Painted areas need repeated ground returns in each cell and support from surrounding cells. Conflicting layers, drops and missing ground evidence keep cells occupied. Review vegetation, curbs and overhangs before running **通行检查**.
+
 The outdoor refinement checks local surface continuity before testing whether isolated low returns at road edges affect connectivity. The automatic connectivity check uses the built-in vehicle profile. A changed automatic result refreshes its saved mask. Hand-edited masks and explicit imports take priority. Use **恢复自动** to restore the calculated mask and **保存范围** to save it. Mask files are separate from the edited PGM. Keep their header comments when copying them.
 
 ## Passage checks
 
 Press **F8** or click **通行检查**. The read-only window can preview automatic cleanup or examine the current edited grid. Select two points on the map or enter map coordinates. A blue curve is a candidate route. A red straight segment is blocked. Orange indicates limited clearance.
 
-The check uses the centres of the selected cells. The panel shows the evaluated coordinates and final approach angle, measured counterclockwise from map +X. When the first curve lacks clearance, the checker can reuse the same search to straighten the approach through a narrow opening and turn earlier near the destination. The endpoints stay fixed. Every candidate must pass the same swept-footprint, turning and map checks. Check the lateral offset and the separate 10 cm clearance result before using a route as a reference. A failed search does not prove the entire corridor is blocked.
+The check uses the centres of the selected cells. The panel shows the evaluated coordinates and final approach angle, measured counterclockwise from map +X. The checker can straighten the approach through a narrow opening and turn earlier near the destination. If a collision-free curve within the lateral limit still lacks clearance, it can adjust the curve locally at the tightest point. The endpoints stay fixed. The checker resamples the full curve and keeps the original result unless the new curve passes the road mask, swept-footprint, turning, offset and clearance checks. Review both the lateral offset and the separate 10 cm clearance result. A failed search does not prove the entire corridor is blocked.
 
 With **限道路范围** enabled on an automatic indoor mask, a failed two-point search can show a read-only comparison. The checker keeps the same endpoints, vehicle, obstacles and lateral limit while checking the grid without the mask. Markers identify sampled vehicle centres outside the mask. Click a marker to see its coordinates and the lowest return relative to the estimated floor. **回编辑器定位** opens that location in the editor. The scoped check still fails even if the comparison meets the clearance target. Verify the floor and overhead clearance on site. Edited and imported masks skip the comparison.
 
@@ -100,7 +102,9 @@ Under **车身参数**, check the front and rear distances from the reference po
 | Undo and redo | Ctrl + Z, Ctrl + Y |
 | Save current mask or map, save map as | Ctrl + S, Ctrl + Shift + S |
 
-The reader supports ASCII, binary and binary_compressed PCD with floating-point XYZ, 8-bit P2/P5 PGM and trinary YAML with a single-line origin. Limits are 50 million points per cloud and 40 million cells per map. Large scenes need adequate memory.
+The reader supports ASCII, binary and binary_compressed PCD with floating-point XYZ, 8-bit P2/P5 PGM and trinary YAML with a single-line origin. Each map can contain up to 40 million cells.
+
+The reader processes binary data in blocks and checks memory for the point arrays. It preserves the full point count when loading a cloud. XYZ and RGB alone take about 1.49 GiB per 100 million points. Filtering, cleanup, HTML export and the browser need additional memory. The practical limit depends on available memory and .NET array sizes. Each length field in `binary_compressed` is limited to 4 GiB minus one byte. For larger payloads, export the original data as `binary` or split it by area. If only the grid exceeds the cell limit, increase the cell size or split the area.
 
 ## Command line
 

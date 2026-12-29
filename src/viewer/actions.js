@@ -7,12 +7,13 @@ function toast(msg,ttl=2400){
 function clearPoints(){marks=[];$('readout').hidden=true;redraw()}
 function pointAt(x,y,f){
  if(f.map===2)return {p:planePoint(x,y,0,f),pgm:true};
- let best=0,score=1e9,found=false;
- const p=active.coord,s=f.px,u=f.right,v=f.up,w=f.front;
+ let best=0,score=1e9,hit;
+ const s=f.px,u=f.right,v=f.up,w=f.front;
  const atX=(x-W*.5)/s+dot(u,f.c),atY=(H*.5-y)/s+dot(v,f.c);
  const lo=state.z0-.0001,hi=state.z1+.0001;
  const minD=pointSize()*.5+1.1,limit=(minD+9)/s;
- for(let i=0;i<p.length;i+=4){
+ for(const block of active.blocks)for(let i=0;i<block.coord.length;i+=4){
+  const p=block.coord;
   if(p[i+2]<lo||p[i+2]>hi)continue;
   let dx=p[i]*u[0]+p[i+1]*u[1]-atX;
   if(Math.abs(dx)>limit)continue;
@@ -22,10 +23,11 @@ function pointAt(x,y,f){
   if(dist>minD+9)continue;
   const z=(p[i]*w[0]+p[i+1]*w[1]+p[i+2]*w[2]);
   const q=Math.max(0,dist-minD)*4-z/far;
-  if(q<score){score=q;found=true;best=i}
+  if(q<score){score=q;hit=block;best=i}
  }
- if(!found)return null;
- return {p:[p[best],p[best+1],p[best+2]],rgb:Array.from(active.bytes.subarray(best*4+12,best*4+15)),intensity:active.bytes[best*4+15]};
+ if(!hit)return null;
+ const {coord:p,bytes}=hit;
+ return {p:[p[best],p[best+1],p[best+2]],rgb:Array.from(bytes.subarray(best*4+12,best*4+15)),intensity:bytes[best*4+15]};
 }
 function inspect(x,y,focus=false){
  const hit=pointAt(x,y,frame());

@@ -226,6 +226,29 @@ class Behavior {
         Console.WriteLine("PASS P2、反色、binary PCD");
     }
 
+    static void PcdBlocks(){
+        // 重叠回溯连续跨入下一个解压块、浮点数组和字段，压缩数据本身也超过一次读取。
+        const int links=24999,bytes=4+links*264,n=bytes/20;
+        string path=Name("分块_origin.pcd");
+        using(var w=new BinaryWriter(File.Create(path))){
+            w.Write(Encoding.ASCII.GetBytes($"FIELDS intensity rgb x y z\nSIZE 4 4 4 4 4\nTYPE F F F F F\nPOINTS {n}\nDATA binary_compressed\n"));
+            w.Write(5+links*3);w.Write(bytes);
+            w.Write((byte)3);w.Write(1f);
+            for(int i=0;i<links;i++){w.Write((byte)224);w.Write((byte)255);w.Write((byte)3);}
+        }
+        var pc=Cloud.Load(path,true);
+        Check(pc.Count==n&&pc.X.All(v=>v==1)&&pc.Y.All(v=>v==1)&&pc.Z.All(v=>v==1)&&
+            pc.Color.All(v=>v==0x800000)&&pc.Intensity.All(v=>v==1),"压缩块边界丢点或字段错位");
+        using(var stream=File.OpenWrite(path))stream.SetLength(stream.Length-1);
+        Fails(()=>Cloud.Load(path,true,pc));
+        string header="FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\n";
+        Text(path,header+"POINTS 200000000\nDATA binary\n");
+        Fails(()=>Cloud.Load(path));
+        Text(path,header+"WIDTH 1\nHEIGHT 1\nDATA ascii\n1 2 3\n");
+        var changed=Cloud.Load(path,false,pc);
+        Check(changed.Count==1&&changed.Z[0]==3,"更换同名点云后仍在复用旧数据");
+        Console.WriteLine("PASS PCD 跨块回溯、字段、超长数据截断及更换同名文件");
+    }
     static void ExportBundle() {
         string folder=Path.GetFullPath(Path.Combine("map","新场地"));
         Directory.CreateDirectory(folder);
@@ -309,6 +332,51 @@ class Behavior {
         Check(restored.Pixels[at(70,31)]==0&&restored.Pixels[at(70,20)]==254,"重开后手工排除失效");
         Console.WriteLine("PASS 黄色标线、墙边、疑似植被、缺测及孤立回波、台阶落差、8 cm 障碍、手改重开");
     }
+    static void OutdoorPavement() {
+        // 墙间窄口把同一坡面分成两片。右端高台与支路一样平整，但有独立高程。
+        const int w=252,h=144;
+        var points=new List<string>();
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+            if(x==35&&y==44)continue;
+            double z=.002*x+(x>=204?.20:0);
+            int rgb=x>=16&&x<=54&&y>=12&&y<=56?0xd0b49d:
+                    x>=70&&x<=108&&y>=12&&y<=50?0x907c68:
+                    x>=157&&x<=193&&y>=84&&y<=128?0x688590:
+                    x>=16&&x<=54&&y>=78&&y<=116?0x438725:0x909090;
+            void point(double dz)=>points.Add(FormattableString.Invariant($"{(x+.5)*.08:F4} {(h-y-.5)*.08:F4} {z+dz:F4} {rgb}"));
+            point(0);
+            if(x!=35||y!=32)point(.002);
+            if(x==148&&(y<68||y>=76))point(1.4);
+            if(x==35&&y==26)point(.05);
+            if(x==35&&y==38)point(4);
+            if(x==35&&y==50)point(-.16);
+            if(x==170&&y==45)point(.08);
+            if(x==175&&y==92)point(.05);
+            if(x==175&&(y==102||y==113)){
+                point(.003);point(.004);point(.005);point(-.071);
+                if(y==113)point(-.074);
+            }
+            if(x>=168&&x<=182&&y>=119&&y<=123){point(.12);point(.125);}
+        }
+        string pcd=Name("铺装.pcd");
+        Text(pcd,"FIELDS x y z rgb\nSIZE 4 4 4 4\nTYPE F F F U\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        var map=new Map{W=w,H=h,Resolution=.08,Pixels=new byte[w*h],Free=.25,Occ=.65,Occupied=w*h,Indoor=false,
+            FileName=Path.GetFullPath(Name("铺装.pgm")),Text="resolution: 0.08\norigin: [0, 0, 0]\n"};
+        var a=new Analysis(map,pcd);
+        var e=new Editor(a){High=false};e.Auto();
+        bool clear(int x,int y)=>e.Pixels[y*w+x]==254;
+        Check(clear(35,21)&&clear(170,75),"暖色铺装或同坡面支路漏识别");
+        Check(clear(175,87)&&clear(172,102),"蓝绿色铺装或孤立低尾的邻格漏识别");
+        Check(!clear(175,92)&&!clear(175,102)&&!clear(175,113)&&!clear(172,113),"高回波或落差保护失效");
+        Check(!clear(90,30)&&!clear(35,95)&&!clear(232,75),"裸土、绿化或高台误擦");
+        Check(!clear(148,32)&&!clear(170,45),"墙体或支路低障碍误擦");
+        foreach(int y in new[]{26,32,38,44,50})Check(!clear(35,y),"受光区缺测、落差或回波保护失效，行 "+y);
+        e.High=true;e.Auto();
+        Check(clear(35,38)&&!clear(35,26),"高处投影开关或中间回波判断失效");
+        for(int y=119;y<=123;y++)for(int x=168;x<=182;x++)
+            Check(!clear(x,y),"重叠的双层路面被自动清理");
+        Console.WriteLine("PASS 暖色和蓝绿色铺装、支路、绿化裸土、高台、落差、双层回波与高低障碍");
+    }
     static void HtmlPages(){
         string name="彩色 & 样例_align";
         string source=Name(name+".pcd"),loc=Name(name+"_loc.pcd");
@@ -336,6 +404,10 @@ class Behavior {
         }
         File.Copy(source,loc);
         Check(HtmlExport.Save(loc)==page&&Directory.GetFiles(HtmlExport.Folder,"*.html").Length==1,"loc 应解析到原云，重复生成不新增副本");
+        string origin=Name("园区_origin.pcd");
+        Text(origin,points);
+        Check(Path.GetFileName(HtmlExport.Save(origin))=="园区_origin.html"&&
+            !HtmlExport.IsOriginal("园区_crop_origin.pcd")&&!HtmlExport.IsOriginal("园区_origin_loc.pcd"),"原云命名或定位云与裁剪云过滤错误");
         var good=File.ReadAllBytes(page);
         File.Copy(Name("斜坡.pcd"),source,true);
         Fails(()=>HtmlExport.Save(source));
@@ -569,7 +641,8 @@ class Behavior {
         Directory.CreateDirectory("validation");
         try {
             Application.EnableVisualStyles();
-            Scene();Indoor();IndoorRamp();P2andBinary();Slices();HtmlPages();ExportBundle();EdgeEvidence();PassageTests.Synthetic();
+            Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();HtmlPages();ExportBundle();
+            EdgeEvidence();OutdoorPavement();PassageTests.Synthetic();
             File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
             Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});
             return 0;

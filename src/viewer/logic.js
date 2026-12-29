@@ -13,13 +13,13 @@ async function unpack(key,expected){
  return new Uint8Array(buffer);
 }
 // 分块还原原始坐标、RGB 与强度。WebGL 和兼容模式共用同一份点数据。
-async function readPart(cloud,key,part,offset){
+async function readPart(cloud,key,part){
  const {parts,cm}=data[key],n=parts[part],rgb=(cm?6:12)*n;
  const p=await unpack(key+part,rgb+4*n);
- const {bytes,coord,heights}=cloud,bit=new Int32Array(bytes.buffer);
+ const bytes=new Uint8Array(n*16),coord=new Float32Array(bytes.buffer),bit=new Int32Array(bytes.buffer);
  for(let k=0;k<3;k++){
   let acc=0;
-  for(let i=0,j=offset*4+k;i<n;i++,j+=4){
+  for(let i=0,j=k;i<n;i++,j+=4){
    const a=i+k*n,lo=p[a]|p[a+3*n]<<8;
    if(cm){
     acc=(acc+lo)<<16>>16;
@@ -31,26 +31,23 @@ async function readPart(cloud,key,part,offset){
   }
  }
  let r=0,g=0,b=0;
- for(let i=0,j=offset*16+12;i<n;i++,j+=16){
-  heights[Math.round((coord[(j>>2)-1]-Z0)*100)]++;
+ for(let i=0,j=12;i<n;i++,j+=16){
+  cloud.heights[Math.round((coord[(j>>2)-1]-Z0)*100)]++;
   bytes[j]=(r+=p[rgb+i]);bytes[j+1]=(g+=p[rgb+n+i]);bytes[j+2]=(b+=p[rgb+n*2+i]);bytes[j+3]=p[rgb+n*3+i];
  }
-}
-function allocate(n,lod){
- const bytes=new Uint8Array(n*16);
- return {n,lod,bytes,coord:new Float32Array(bytes.buffer),heights:new Uint32Array(Math.round(100*(Z1-Z0))+1)}
+ cloud.blocks.push({bytes,coord,n});
+ cloud.n+=n;
 }
 async function decode(key){
- const n=data[key].parts[0],cloud=allocate(n,n);
- await readPart(cloud,key,0,0);
+ const cloud={n:0,blocks:[],heights:new Uint32Array(Math.round(100*(Z1-Z0))+1)};
+ await readPart(cloud,key,0);
  return cloud
 }
 async function loadDetails(key,preview){
- const {parts,n}=data[key],cloud=allocate(n,preview.n);
- cloud.bytes.set(preview.bytes);cloud.heights.set(preview.heights);
- for(let part=1,off=preview.n;part<parts.length;part++){
-  await readPart(cloud,key,part,off);off+=parts[part];
-  if(active===preview)$('voxel').textContent='载入 '+Math.round(100*off/n)+'%';
+ const {parts,n}=data[key],cloud={n:preview.n,blocks:preview.blocks.slice(),heights:preview.heights.slice()};
+ for(let part=1;part<parts.length;part++){
+  await readPart(cloud,key,part);
+  if(active===preview)$('voxel').textContent='载入 '+Math.round(100*cloud.n/n)+'%';
  }
  sets[key]=cloud;
  if(active===preview){active=cloud;gpu.upload();refresh()}
@@ -92,11 +89,11 @@ function fallback(){
   }
   if(f.map!==2){
    const img=c.getImageData(0,0,w,h),a=img.data,depth=new Float32Array(w*h);depth.fill(-1e5);
-   const count=drawCount(),inc=motion()?Math.max(1,Math.ceil(count/380000)):1;
-   const p=active.coord,b=active.bytes,rr=ramps[f.mode],px=f.px*D,x0=f.c[0],y0=f.c[1],z0=f.c[2];
+   const inc=motion()?Math.max(1,Math.ceil(active.blocks[0].n/380000)):1;
+   const rr=ramps[f.mode],px=f.px*D,x0=f.c[0],y0=f.c[1],z0=f.c[2];
    const amp=state.light/100,lo=state.z0-.0001,hi=state.z1+.0001;
    const [m0,m1]=colorLimits(),ss=Math.min(10,Math.ceil(pointSize()*D*Math.pow(inc,.28))),spot=sweepX(),width=span3[0]*.025;
-   for(let i=0;i<count;i+=inc){
+   for(const {coord:p,bytes:b,n} of drawBlocks())for(let i=0;i<n;i+=inc){
     const q=i*4,j=i*16;
     if(p[q+2]<lo||p[q+2]>hi)continue;
     const x=p[q]-x0,y=p[q+1]-y0,z=p[q+2]-z0;
@@ -145,12 +142,11 @@ function setDimensions(){
 function fit(){
  const f=frame();
  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
- let p=active?.coord;
  const mapOnly=f.map===2;
- if(p&&!mapOnly){
+ if(active&&!mapOnly){
   const step=4*Math.max(1,Math.floor(active.n/19000));
   let low=state.z0-.0001,high=state.z1+.0001;
-  for(let i=0;i<p.length;i+=step){
+  for(const {coord:p} of active.blocks)for(let i=0;i<p.length;i+=step){
    if(p[i+2]<low||p[i+2]>high)continue;
    let u=(f.right[0]*p[i]+f.right[1]*p[i+1]);
    let v=(f.up[0]*p[i]+f.up[1]*p[i+1]+f.up[2]*p[i+2]);

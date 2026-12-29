@@ -107,22 +107,22 @@ public sealed class MainForm : Form {
             ExportMap(path,n==0?"与初版一致。":$"自动清理 {Ed.Changed:N0} 格。");
             Invalidate();
         }catch(Exception e){throw new IOException("初版已保存至 "+input.Pgm+"。后续操作未完成。"+e.Message,e);}
-        if(withHtml)await GenerateHtml(input.Pcd,path);
+        if(withHtml)await GenerateHtml(input.Pcd,path,A.Points);
     }
     async void PickHtml() {
         using(var d=new OpenFileDialog {Title="选择融合真彩原始点云，单独生成 HTML",RestoreDirectory=true,
-            Filter="原始点云 (*_align.pcd)|*_align.pcd|所有 PCD|*.pcd",InitialDirectory=mapFolder}) {
+            Filter="原始点云 (*_align.pcd, *_origin.pcd)|*_align.pcd;*_origin.pcd|所有 PCD|*.pcd",InitialDirectory=mapFolder}) {
             if(d.ShowDialog(this)==DialogResult.OK)await GenerateHtml(d.FileName);
         }
     }
-    internal async Task GenerateHtml(string source,string map=null) {
+    internal async Task GenerateHtml(string source,string map=null,Cloud prepared=null) {
         string prefix=map==null?"":"地图已保存。";
         htmlProgress="正在读取原云";Invalidate();
         IProgress<string> progress=new Progress<string>(msg=>{
             if(!IsDisposed&&htmlProgress!=null){htmlProgress=msg;Invalidate();}
         });
         try {
-            string file=await Task.Run(()=>HtmlExport.Save(source,map,progress.Report));
+            string file=await Task.Run(()=>HtmlExport.Save(source,map,progress.Report,prepared));
             status=prefix+"已生成三维展示  ·  "+file;
         }catch(Exception ex){
             status=prefix+"HTML 未生成，可用“生成三维展示”重试。";
@@ -479,7 +479,7 @@ public sealed class MainForm : Form {
         Btn(g,"PCD 制图",U-573,13,92,NewMap,false,true,1,34);
         Btn(g,"打开文件",U-471,13,90,Browse,false,true,2,34);
         Btn(g,open?"地图信息":"操作说明",U-371,13,90,()=>{
-            if(open)Info();else MessageBox.Show(this,"选择“生成三维展示”可将原版 align 点云导出到 html。通过“PCD 制图”可同步生成展示，也可导入切割 YAML。已有 PGM 时，把配套文件放入 map 后打开。首次打开会自动创建道路范围。核对或涂改范围，选择自动清地面，保存时会将 PGM、YAML 和匹配的定位点云放入 output。","操作说明");
+            if(open)Info();else MessageBox.Show(this,"选择“生成三维展示”可将原版 align 或 origin 点云导出到 html。通过“PCD 制图”可同步生成展示，也可导入切割 YAML。已有 PGM 时，把配套文件放入 map 后打开。首次打开会自动创建道路范围。核对或涂改范围，选择自动清地面，保存时会将 PGM、YAML 和匹配的定位点云放入 output。","操作说明");
         },false,true,2,34);
         Btn(g,"另存为…",U-271,13,86,()=>SaveMap(true),false,open,2,34);
         Btn(g,open&&Ed.Loc!=null?"保存地图三件套":"保存 PGM + YAML",U-175,13,155,()=>SaveMap(),false,open,1,34);

@@ -58,6 +58,7 @@ internal sealed class SliceForm : Form {
     SliceAdvice advice;
     SliceSettings custom;
     SliceResult ready;
+    Cloud probe;
     string selected;
     bool busy,changing;
     internal Inputs Result {get;private set;}
@@ -227,19 +228,18 @@ internal sealed class SliceForm : Form {
         if(busy)return;
         SetBusy(true);status.ForeColor=Teal;
         try{
-            Cloud probe=null;
             if(path!=null){
                 Mark();
-                pair=null;selected=null;file.Text="正在读取点云…";hint.Text="";
+                probe=null;pair=null;selected=null;file.Text="正在读取点云…";hint.Text="";
                 status.Text="正在分析点云的高度分布…";
                 var files=SlicePair.Open(path,single);
-                probe=await Task.Run(()=>Cloud.Load(files.Preferred));
+                probe=await Task.Run(()=>Cloud.Load(files.Preferred,allowHtml&&HtmlExport.IsOriginal(files.Preferred)));
                 cancel.Token.ThrowIfCancellationRequested();
                 advice=await Task.Run(()=>SliceAdvice.Estimate(probe));
                 pair=files;
                 changing=true;
                 source.Items.Clear();
-                if(pair.Both)source.Items.AddRange(new object[]{"自动（优先 align）","原始点云 / align","定位点云 / loc"});
+                if(pair.Both)source.Items.AddRange(new object[]{"自动（优先原云）","原始点云","定位点云 / loc"});
                 else source.Items.Add("所选单份点云");
                 source.SelectedIndex=0;
                 changing=false;
@@ -258,8 +258,8 @@ internal sealed class SliceForm : Form {
                 status.Text="正在加载制图点云…";
                 IProgress<string> progress=new Progress<string>(msg=>{if(!IsDisposed&&busy)status.Text=msg+"…";});
                 var cut=await Task.Run(()=>{
-                    var pc=probe!=null&&selected==pair.Preferred?probe:Cloud.Load(selected);
-                    var r=Slicer.Cut(pc,p,progress.Report,cancel.Token);
+                    probe=Cloud.Load(selected,allowHtml&&HtmlExport.IsOriginal(selected),probe);
+                    var r=Slicer.Cut(probe,p,progress.Report,cancel.Token);
                     var map=r.Map;
                     var image=Renderer.ToBitmap(map.W,map.H,Array.ConvertAll(map.Pixels,b=>Renderer.Gray(b)));
                     return (r,image);
@@ -274,6 +274,7 @@ internal sealed class SliceForm : Form {
             if(action==0){status.Text="初版将存入  ·  "+target+"  +  同名 YAML";return;}
             bool? indoor=scene.SelectedIndex==2?false:scene.SelectedIndex!=3&&mode==0?(bool?)true:null;
             Result=Slicer.SaveInitial(ready,selected,target,single,indoor);
+            Result.Prepared=probe;probe=null;
             SaveOnly=action==1;Optimize=action==3;
         }catch(OperationCanceledException)when(cancel.IsCancellationRequested){}
         catch(Exception e){if(!cancel.IsCancellationRequested)Failure(e);}

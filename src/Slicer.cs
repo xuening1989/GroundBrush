@@ -73,7 +73,7 @@ internal static class Slicer {
         double scale=1.0/radius;
         int Cell(float x)=>(int)Math.Floor(x*scale);
         int need=p.Neighbors;
-        var next=new int[n];
+        var next=need>0?new int[n]:null;
         var valid=new bool[n];
         var head=new Dictionary<(int,int,int),int>();
         // 只在半径相交的空间桶里找邻点；达到数量后提前结束，不对整幅地图建稠密三维数组。

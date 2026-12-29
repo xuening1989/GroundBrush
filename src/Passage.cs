@@ -9,6 +9,8 @@ internal sealed class PathCheck {
     internal int Hit=-1, Outside=-1, Inscribed=-1;
     internal double Length, Curvature, Deviation;
     internal int Peak;
+    internal int Tight=-1;
+    internal double Shortfall,PushX,PushY,Rotate;
     internal bool Clear=>Hit<0&&Outside<0&&Inscribed<0;
     internal bool Buffer=true;
 }
@@ -55,7 +57,7 @@ internal sealed partial class Passage {
 
     // 每个占用格按方格处理，四轴分离测试同时覆盖车角、长边和车身内部。
     // 右图行向下，方向也在同一像素坐标系内定义。膨胀代价不重复加到车宽上。
-    void Sweep(PathCheck q,PointF p,double c,double s,double margin) {
+    void Sweep(PathCheck q,PointF p,double c,double s,double margin,int index=-1) {
         int center=Cell(p);
         if(center<0){q.Outside=0;return;}
         if(Range!=null&&Range[center]==0&&q.Outside<0)q.Outside=center;
@@ -80,6 +82,26 @@ internal sealed partial class Passage {
             if(da>extra||db>extra||dw>span||dh>span)continue;
             bool block=Field.Dist[k]==0;
             if(block)q.Buffer=false;
+            if(block&&index>=0){
+                // 复用分离轴的余量。只记录净空侵入最深的位置和最短退出方向，不改变碰撞判据。
+                double gap=Math.Max(Math.Max(da,db)-extra,Math.Max(dw,dh)-span);
+                if(-gap>q.Shortfall){
+                    q.Tight=index;q.Shortfall=-gap;
+                    double dc=-s*Math.Sign(c),ds=c*Math.Sign(s);
+                    if(Math.Max(da,db)-extra>=Math.Max(dw,dh)-span){
+                        bool along=da>=db;
+                        double sign=Math.Sign(along?c*dx+s*dy:c*dy-s*dx);
+                        q.PushX=sign*(along?-c:s);
+                        q.PushY=sign*(along?-s:-c);
+                        q.Rotate=sign*(along?c*dy-s*dx:-(c*dx+s*dy+u))-r*.5*(dc+ds);
+                    }else{
+                        q.PushX=dw>=dh?-Math.Sign(dx):0;
+                        q.PushY=dw>=dh?0:-Math.Sign(dy);
+                        q.Rotate=dw>=dh?-q.PushX*s*u-dc*(a+extra)-ds*(b+extra)
+                                          :q.PushY*c*u-ds*(a+extra)-dc*(b+extra);
+                    }
+                }
+            }
             if(da>0||db>0||dw>0||dh>0)continue;
             int cost=Field.Cost(k);
             if(cost>q.Peak)q.Peak=cost;
@@ -153,9 +175,56 @@ internal sealed partial class Passage {
                 q.Curvature=Math.Max(q.Curvature,curvature);
             }
             double margin=Margin(r*Math.Max(Length(a,p),Length(b,p)),direct);
-            Sweep(q,p,(b.X-a.X)/span,(b.Y-a.Y)/span,margin);
+            // 直线和末段试探只作判定，只有搜索得到的曲线参与局部微调。
+            Sweep(q,p,(b.X-a.X)/span,(b.Y-a.Y)/span,margin,direct?-1:i);
         }
         return q;
+    }
+    // 只微调已能通过车身检查的限宽曲线。通过局部平移和改变切线改善车角净空。
+    PathCheck ImproveClearance(PathCheck original,Segment axis,double limit,double spacing) {
+        var line=(PointF[])original.Line.Clone();
+        int last=line.Length-1;
+        var arc=new double[line.Length];
+        var move=new (double x,double y)[line.Length];
+        double sigma=1.5*Car.Round,variance=sigma*sigma;
+        var q=original;
+        for(int step=0;step<48&&q.Tight>=0;step++){
+            for(int i=1;i<=last;i++)arc[i]=arc[i-1]+r*Length(line[i-1],line[i]);
+            int k=q.Tight,l=Math.Max(0,k-1),h=Math.Min(q.Line.Length-1,k+1);
+            double ds=arc[last]/(q.Line.Length-1);
+            double Position(int i)=>step==0?arc[i]:ds*i;
+            double at=Position(k);
+            double span=r*Length(q.Line[l],q.Line[h]);
+            double nx=(q.Line[l].Y-q.Line[h].Y)*r/span,ny=(q.Line[h].X-q.Line[l].X)*r/span;
+            // 高斯权重及其导数沿弧长分摊位移和转角，两端镜像抵消，端点固定。
+            (double x,double y) Weight(double d) {
+                double w=Math.Exp(-.5*d*d/variance),turn=q.Rotate*d/variance;
+                return (w*(q.PushX+nx*turn),w*(q.PushY+ny*turn));
+            }
+            (double x,double y) Shift(double pos) {
+                if(pos<=0||pos>=arc[last])return (0,0);
+                var a=Weight(pos-at);
+                var b=Weight(-pos-at);
+                var c=Weight(2*arc[last]-pos-at);
+                return (a.x-b.x-c.x,a.y-b.y-c.y);
+            }
+            var mid=Shift(at);var pre=Shift(Position(l));var post=Shift(Position(h));
+            double gain=q.PushX*mid.x+q.PushY*mid.y+q.Rotate*((post.x-pre.x)*nx+(post.y-pre.y)*ny)/span;
+            if(gain<=0)break;
+            // 首轮补足差值并多留 1 mm，后续在两侧交替受限时加速修正。总移动量仍受限。
+            double amount=Math.Min(Vehicle.Clearance,(q.Shortfall+.001)*(step==0?1:1.6)/gain);
+            for(int i=1;i<last;i++){
+                if(Math.Abs(arc[i]-at)>5*sigma)continue;
+                var d=Shift(arc[i]);
+                move[i].x+=amount*d.x;move[i].y+=amount*d.y;
+                if(Norm(move[i].x,move[i].y)>Vehicle.Clearance)return original;
+                line[i]=new PointF((float)(original.Line[i].X+move[i].x/r),(float)(original.Line[i].Y+move[i].y/r));
+            }
+            q=Inspect(Resample(line,spacing),axis,false);
+            if(!q.Clear||q.Deviation>limit)break;
+            if(q.Buffer&&q.Curvature<=1/Car.Turn)return q;
+        }
+        return original;
     }
     // 仅在原折线没有满足净空的解时，复用同一次搜索的点。引导点仍须经完整平滑和扫掠。
     List<PointF> AlignPassage(List<PointF> cells,Segment axis,double spacing) {
@@ -234,6 +303,8 @@ internal sealed partial class Passage {
         // 直线可走但较近时只在限宽内寻找更宽松的替代线。
         if(Car.Offset>0)TryRoute(true);
         if(!bandOnly&&result.Route==null)TryRoute(false);
+        if(result.InBand&&!result.Route.Buffer&&result.Route.Tight>=0)
+            result.Route=ImproveClearance(result.Route,axis,result.Limit,spacing);
         return result;
 
         void TryRoute(bool limited){

@@ -31,12 +31,14 @@ public sealed partial class Analysis {
         public int Group;
         public bool Good;
     }
-    public Analysis(Map map, string path, string detail=null, Action<string> progress=null,byte[] allowed=null) {
+    public Analysis(Map map, string path, string detail=null, Action<string> progress=null,byte[] allowed=null)
+        :this(map,path,detail,progress,allowed,null){}
+    internal Analysis(Map map,string path,string detail,Action<string> progress,byte[] allowed,Cloud prepared) {
         Allowed=new byte[map.W*map.H];
         Map=map; Source=path; Detail=detail;
         cs=Math.Cos(map.Yaw); sn=Math.Sin(map.Yaw); step=(float)map.Resolution;
         progress?.Invoke("读取三维点云");
-        var pc=SliceSettings.Aligned(Cloud.Load(path),map.SensorPose);
+        var pc=SliceSettings.Aligned(Cloud.Load(path,false,prepared),map.SensorPose);
         OriginalCount=pc.Count;
         int n=W*H;
         Bottom=new float[n]; Top=new float[n]; Floor=new float[n];
@@ -248,7 +250,7 @@ public sealed partial class Analysis {
         }
     }
 
-    // 保留主地面。孤立的车顶、楼板和台阶平台即使平坦，也不能自动填成路。
+    // 主路和支路必须属于同一连续坡面，孤立的车顶、楼板和台阶平台不能自动填成路。
     // 先在有净空的地面内部找连通区，再向实测边缘回扩，防止穿过车身间隙和栏杆。
     bool[] Interior(byte[] bits,out bool[] envelope) {
         int n=Region.Length, wide=0,multiple=0;
@@ -276,6 +278,7 @@ public sealed partial class Analysis {
         int radius=(int)Math.Ceiling(.48/R*10);
         var q=new int[n];
         int best=0, winner=0, id=0;
+        var branches=new HashSet<int>();
         for(int k=0;k<n;k++) {
             if(gap[k]<radius || small[k]!=0)continue;
             int tail=1;small[k]=++id;q[0]=k;
@@ -288,14 +291,29 @@ public sealed partial class Analysis {
                 }
             }
             if(tail>best){winner=id;best=tail;}
+            // 净空收缩会截断窄路口。只复核成片、以多次贴地回波为主的内区。
+            if(!Sparse && string.IsNullOrEmpty(Detail) && tail*R*R>=14) {
+                int measured=0;
+                for(int i=0;i<tail;i++) {
+                    int b=q[i];
+                    if((bits[b]&11)==10)measured++;
+                }
+                if(measured>=tail*.80)branches.Add(id);
+            }
         }
         var ok=new bool[n];
         if(winner==0 || best*R*R<.36)return ok;
         int group=Region[Array.IndexOf(small,winner)];
         for(int k=0;k<n;k++)q[k]=small[k]==winner?0:1000000;
         Distance(q);
+        // 保持主路范围不变。支路单独计算到内区的距离，仅供后续实测复核。
+        branches.Remove(winner);
+        if(branches.Count>0) {
+            for(int k=0;k<n;k++)
+                small[k]=Region[k]==group && small[k]!=0 && branches.Contains(small[k])?0:1000000;
+            Distance(small);
+        }
         // 稀疏点云同一格可能漏采车身或低矮物，保留邻近的一圈，并把成片低凸起交给人工。
-        Array.Clear(small,0,n);
         if(Sparse)for(int y=0;y<H;y++){
             int s=0;
             for(int x=0;x<W;x++) {
@@ -313,7 +331,11 @@ public sealed partial class Analysis {
         int margin=Sparse?(int)Math.Ceiling(.23/R*10):0;
         int range=Math.Min(Math.Max(W,H),(int)Math.Ceiling(1.65/R));
         for(int k=0;k<n;k++) {
-            if(Region[k]!=group||gap[k]==0||q[k]>radius+10)continue;
+            if(Region[k]!=group||gap[k]==0)continue;
+            if(q[k]>radius+10) {
+                if(branches.Count>0 && small[k]<=radius+10)ok[k]=true;
+                continue;
+            }
             envelope[k]=true;
             if(gap[k]<=margin || q[k]>radius-Math.Min(radius/2,margin)+(Sparse?0:10))continue;
             if(Sparse) {
@@ -376,7 +398,7 @@ public sealed partial class Analysis {
             if(!Map.IsOccupied(Map.Pixels[k]))continue;
             byte bits=near[k];
             Kind kind=Kind.Solid;
-            if(safe[k] && !Sparse && bits==11 && Top[k]-Floor[k]<=.060 && Bottom[k]-Floor[k]>=-.066 &&
+            if(envelope[k] && !Sparse && bits==11 && Top[k]-Floor[k]<=.060 && Bottom[k]-Floor[k]>=-.066 &&
                Bottom[k]-Floor[k]<=.015 && Top[k]-Bottom[k]<=.066) {
                 // 多次贴地实测下孤立的厘米级散点，不能属于连续凸起。
                 bool alone=true;

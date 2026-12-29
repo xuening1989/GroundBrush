@@ -31,7 +31,7 @@ internal static class SliceCommand {
             if(string.Equals(initial,final,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("初版和结果需要不同的文件名。");
         }
         string source=SlicePair.Open(args[2],true).Preferred;
-        var pc=Cloud.Load(source);
+        var pc=Cloud.Load(source,html);
         SliceSettings p;
         bool? indoor=null;
         switch(preset) {
@@ -46,10 +46,11 @@ internal static class SliceCommand {
         var result=Slicer.Cut(pc,p);
         var inputs=Slicer.SaveInitial(result,source,initial,single,indoor);
         if(final!=null){
+            inputs.Prepared=pc;
             var editor=new Editor(inputs.Analyze());
             editor.Auto();editor.Save(final);
             if(html) {
-                try{HtmlExport.Save(source,final);}
+                try{HtmlExport.Save(source,final,prepared:pc);}
                 catch(Exception ex){throw new IOException("地图已保存至 "+final+"，HTML 未生成。"+ex.Message,ex);}
             }
         }

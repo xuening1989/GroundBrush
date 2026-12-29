@@ -156,26 +156,49 @@ public class Cloud {
     public float[] X,Y,Z;
     public int[] Color;
     public int Count => X.Length;
-    static byte[] Inflate(byte[] data, int size) {
-        var output = new byte[size];
-        int i=0,j=0;
-        while(i<data.Length) {
-            int ctrl=data[i++];
-            if(ctrl<32) {
-                int len=ctrl+1;
-                if(i+len>data.Length || j+len>size) throw new InvalidDataException("PCD 压缩段越界");
-                for(int k=0;k<len;k++) output[j++]=data[i++];
-            } else {
-                int len=ctrl>>5;
-                if(len==7 && i<data.Length) len+=data[i++];
-                if(i>=data.Length) throw new InvalidDataException("PCD 压缩段缺失");
-                int start=j-1-((ctrl&31)<<8)-data[i++]; len+=2;
-                if(start<0 || j+len>size) throw new InvalidDataException("PCD 压缩引用无效");
-                for(int k=0;k<len;k++) output[j++]=output[start++];
+    // LZF 的回溯距离最多 8192 字节，最长一次引用为 264 字节。跨字段也要保留这段历史。
+    sealed class Lzf {
+        const int Back=8192, Chunk=65536;
+        readonly Stream stream;
+        readonly byte[] input=new byte[Chunk],window=new byte[Back+Chunk+264];
+        long remaining;
+        int pos,limit,first=Back,last=Back;
+        internal Lzf(Stream s,uint compressed){stream=s;remaining=compressed;}
+        internal bool Done=>remaining==0&&pos==limit&&first==last;
+        int Next(){
+            if(pos==limit){
+                limit=stream.Read(input,0,(int)Math.Min(remaining,input.Length));
+                if(limit==0)throw new InvalidDataException("PCD 压缩数据提前结束，请检查文件是否完整。");
+                remaining-=limit;pos=0;
+            }
+            return input[pos++];
+        }
+        void Decode(){
+            // 首块没有历史字节。后续块开始前，上一个窗口已经包含至少 Back 字节。
+            int earliest=last==Back?Back:0;
+            Buffer.BlockCopy(window,last-Back,window,0,Back);
+            first=last=Back;
+            do{
+                int ctrl=Next();
+                if(ctrl<32){
+                    for(int j=0;j<=ctrl;j++)window[last++]=(byte)Next();
+                }else{
+                    int len=ctrl>>5;
+                    if(len==7)len+=Next();
+                    int start=last-1-((ctrl&31)<<8)-Next();
+                    if(start<earliest)throw new InvalidDataException("PCD 压缩引用无效，请检查文件是否损坏。");
+                    for(int j=0;j<len+2;j++)window[last++]=window[start++];
+                }
+            }while(last<Back+Chunk&&(pos<limit||remaining>0));
+        }
+        internal void Read(byte[] dst,int count){
+            for(int i=0;i<count;){
+                if(first==last)Decode();
+                int take=Math.Min(count-i,last-first);
+                Buffer.BlockCopy(window,first,dst,i,take);
+                i+=take;first+=take;
             }
         }
-        if(j!=size) throw new InvalidDataException("PCD 解压长度不符");
-        return output;
     }
     static string Line(Stream s) {
         var sb=new StringBuilder();
@@ -187,101 +210,159 @@ public class Cloud {
         if(b<0&&sb.Length==0) throw new EndOfStreamException("PCD 文件不完整");
         return sb.ToString().Trim();
     }
-    // 仅展示导出需要反射强度，地图处理仍按原路径读取 XYZ 与颜色。
     internal byte[] Intensity;
-    public static Cloud Load(string path) => Load(path,false);
-    internal static Cloud Load(string path,bool forViewer) {
-        using (var fs=File.OpenRead(path))
-        using (var rd=new BinaryReader(fs)) {
+    string source;
+    long fileLength;
+    DateTime modified;
+    bool viewerFields;
+
+    public static Cloud Load(string path)=>Load(path,false);
+    // 只在同一次制图流程内传递原云。文件有变化、使用变换坐标或需要补读强度时重新读取。
+    internal static Cloud Load(string path,bool forViewer,Cloud prepared=null) {
+        var file=new FileInfo(path);
+        using(var fs=file.OpenRead())
+        using(var rd=new BinaryReader(fs)) {
+            if(prepared!=null&&string.Equals(prepared.source,file.FullName,StringComparison.OrdinalIgnoreCase)&&
+                prepared.fileLength==fs.Length&&prepared.modified==file.LastWriteTimeUtc&&(!forViewer||prepared.viewerFields))
+                return prepared;
             var header=new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase);
-            while (!header.ContainsKey("DATA")) {
+            while(!header.ContainsKey("DATA")){
                 string l=Line(fs);
-                if(l=="" || l.StartsWith("#")) continue;
+                if(l==""||l.StartsWith("#"))continue;
                 var row=l.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
                 header[row[0]]=row.Skip(1).ToArray();
             }
-            foreach (string field in new[]{"FIELDS","SIZE","TYPE","DATA"})
-                if (!header.ContainsKey(field)||header[field].Length==0) throw new InvalidDataException("PCD 缺少 "+field);
-            int n;
-            if(header.ContainsKey("POINTS")&&header["POINTS"].Length==1) n=int.Parse(header["POINTS"][0],Map.Inv);
-            else if (header.ContainsKey("WIDTH")&&header.ContainsKey("HEIGHT"))
-                n=checked(int.Parse(header["WIDTH"].Single())*int.Parse(header["HEIGHT"].Single()));
-            else throw new InvalidDataException("PCD 缺少点数");
-            var names=header["FIELDS"]; var types=header["TYPE"];
-            var sz=header["SIZE"].Select(int.Parse).ToArray();
-            var lengths=header.ContainsKey("COUNT") ? header["COUNT"].Select(int.Parse).ToArray() : Enumerable.Repeat(1,names.Length).ToArray();
-            if(n<=0 || n>50000000 || types.Length!=names.Length || sz.Length!=names.Length || lengths.Length!=names.Length ||
-               lengths.Any(x=>x<1)||sz.Any(x=>x!=1&&x!=2&&x!=4&&x!=8)) throw new InvalidDataException("PCD 数量或字段规格无效");
+            foreach(string field in new[]{"FIELDS","SIZE","TYPE","DATA"})
+                if(!header.ContainsKey(field)||header[field].Length==0)throw new InvalidDataException("PCD 缺少 "+field);
+            int Positive(string value,string key) {
+                if(!long.TryParse(value,NumberStyles.Integer,Map.Inv,out long i)||i<1)
+                    throw new InvalidDataException($"PCD {key} 需要有效的正整数，实际为 {value}。");
+                if(i>int.MaxValue)throw new InvalidDataException($"PCD {key} 为 {i:N0}，超出单云索引范围，请分区导出。");
+                return (int)i;
+            }
+            int Dimension(string key){
+                if(!header.TryGetValue(key,out var items)||items.Length!=1)
+                    throw new InvalidDataException($"PCD 缺少有效的 {key}。");
+                return Positive(items[0],key);
+            }
+            long count=header.ContainsKey("POINTS")?Dimension("POINTS"):(long)Dimension("WIDTH")*Dimension("HEIGHT");
+            if(count>int.MaxValue)throw new InvalidDataException($"PCD 共 {count:N0} 点，超出单云索引范围，请按区域分割。");
+            int n=(int)count;
+            var names=header["FIELDS"];var types=header["TYPE"];
+            var sz=header["SIZE"].Select(s=>Positive(s,"SIZE")).ToArray();
+            var lengths=header.ContainsKey("COUNT")?header["COUNT"].Select(s=>Positive(s,"COUNT")).ToArray():Enumerable.Repeat(1,names.Length).ToArray();
+            if(types.Length!=names.Length||sz.Length!=names.Length||lengths.Length!=names.Length)
+                throw new InvalidDataException($"PCD 字段数量不匹配，FIELDS {names.Length}、SIZE {sz.Length}、TYPE {types.Length}、COUNT {lengths.Length}。");
+            if(sz.Any(s=>s!=1&&s!=2&&s!=4&&s!=8))throw new InvalidDataException("PCD SIZE 仅支持 1、2、4 或 8 字节。");
             int x=Array.IndexOf(names,"x"),y=Array.IndexOf(names,"y"),z=Array.IndexOf(names,"z");
             if(new[]{x,y,z}.Any(k=>k<0||types[k]!="F"||(sz[k]!=4&&sz[k]!=8)||lengths[k]!=1))
                 throw new InvalidDataException("需要浮点 x、y、z 字段。");
             int color=Array.FindIndex(names,s=>s=="rgb"||s=="rgba");
-            if(color>=0 && sz[color]!=4) color=-1;
-            var offsets=new int[names.Length]; int stride=0;
+            if(color>=0&&sz[color]!=4)color=-1;
+            int intensity=forViewer?Array.IndexOf(names,"intensity"):-1;
+            bool reflect=intensity>=0&&lengths[intensity]==1&&
+                (types[intensity]=="F"&&(sz[intensity]==4||sz[intensity]==8)||
+                 (types[intensity]=="U"||types[intensity]=="I")&&sz[intensity]<=4);
             string mode=header["DATA"][0].ToLowerInvariant();
             bool ascii=mode=="ascii",packed=mode=="binary_compressed";
-            for(int k=0;k<names.Length;k++) {
+            var offsets=new int[names.Length];
+            int stride=0;
+            for(int k=0;k<names.Length;k++){
                 offsets[k]=stride;
-                stride=checked(stride+lengths[k]*(ascii?1:sz[k]));
+                long end=stride+(long)lengths[k]*(ascii?1:sz[k]);
+                if(end>int.MaxValue)throw new InvalidDataException("PCD 单点字段过长，请检查 SIZE 和 COUNT。");
+                stride=(int)end;
             }
-            int total=checked(stride*n);
-            var pc=new Cloud { X=new float[n],Y=new float[n],Z=new float[n],Color=color<0?null:new int[n] };
-            int intensity=forViewer?Array.IndexOf(names,"intensity"):-1;
-            if(intensity>=0&&lengths[intensity]==1&&
-               (types[intensity]=="F"&&(sz[intensity]==4||sz[intensity]==8)||
-                (types[intensity]=="U"||types[intensity]=="I")&&sz[intensity]<=4))pc.Intensity=new byte[n];
+            // 必须先核对实际负载再分配数组。PCD 压缩头的两个长度都是无符号 32 位数。
+            long total=(long)stride*n,available=fs.Length-fs.Position;
+            Lzf decoder=null;
+            if(packed){
+                if(total>uint.MaxValue)throw new InvalidDataException($"PCD 解压后需要 {total:N0} 字节，超出 binary_compressed 长度字段。请用原始数据导出为 binary 或分区保存。");
+                if(available<8)throw new InvalidDataException("PCD 压缩长度头不完整。");
+                uint compressed=rd.ReadUInt32(),unpacked=rd.ReadUInt32();
+                // 最长的引用用 3 字节生成 264 字节，先排除不可能的长度，避免错误头部耗尽内存。
+                if(compressed==0||compressed>available-8||total!=unpacked||total>88L*compressed)
+                    throw new InvalidDataException($"PCD 压缩长度与点数不符。{n:N0} 点应解压为 {total:N0} 字节，头部声明 {unpacked:N0} 字节，压缩段声明 {compressed:N0} 字节，实际可读 {available-8:N0} 字节。");
+                decoder=new Lzf(fs,compressed);
+            }else if(mode=="binary"){
+                if(available<total)throw new InvalidDataException($"PCD 二进制数据不完整。{n:N0} 点需要 {total:N0} 字节，实际只有 {available:N0} 字节。");
+            }else if(ascii){
+                if(available<total*2-1)throw new InvalidDataException($"PCD 文本数据不足，请核对声明的 {n:N0} 点和列数。");
+            }else throw new InvalidDataException("不支持的 PCD 编码 "+mode+"。请使用 ascii、binary 或 binary_compressed。");
+
+            long bytes=(long)n*(12+(color>=0?4:0)+(reflect?1:0));
+            Cloud pc;
+            try {
+                using(var memory=new System.Runtime.MemoryFailPoint((int)((bytes+1048575)/1048576)))
+                    pc=new Cloud{X=new float[n],Y=new float[n],Z=new float[n],Color=color<0?null:new int[n],
+                        Intensity=reflect?new byte[n]:null,source=file.FullName,fileLength=fs.Length,
+                        modified=file.LastWriteTimeUtc,viewerFields=forViewer};
+            }catch(OutOfMemoryException e){
+                throw new InvalidDataException($"无法为 {file.Name} 分配内存。{n:N0} 点仅点数组就需要 {bytes/1073741824.0:F2} GiB。请关闭其他程序或将原云按区域分割。",e);
+            }
             byte Reflect(double value)=>(byte)(value>=255?255:value>0?Math.Round(value):0);
-            if (ascii) {
-                float parse(string s) => s.Equals("nan",StringComparison.OrdinalIgnoreCase) ? float.NaN : float.Parse(s,Map.Inv);
-                for(int i=0;i<n;) {
+            if(ascii){
+                for(int i=0;i<n;){
                     string l=Line(fs);
-                    if(l==""||l.StartsWith("#")) continue;
+                    if(l==""||l.StartsWith("#"))continue;
                     string[] f=l.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-                    if(f.Length!=stride) throw new InvalidDataException("PCD 文本列数错误");
-                    pc.X[i]=parse(f[offsets[x]]);pc.Y[i]=parse(f[offsets[y]]);pc.Z[i]=parse(f[offsets[z]]);
-                    if(pc.Intensity!=null)pc.Intensity[i]=Reflect(parse(f[offsets[intensity]]));
-                    if(color>=0) {
-                        string value=f[offsets[color]];
-                        pc.Color[i]=(types[color]=="F"?BitConverter.ToInt32(BitConverter.GetBytes(parse(value)),0):(int)uint.Parse(value,Map.Inv))&0xffffff;
+                    if(f.Length!=stride)throw new InvalidDataException($"PCD 第 {i+1:N0} 点应有 {stride} 列，实际为 {f.Length} 列。");
+                    float Value(int field){
+                        string s=f[offsets[field]];
+                        if(s.Equals("nan",StringComparison.OrdinalIgnoreCase))return float.NaN;
+                        if(float.TryParse(s,NumberStyles.Float,Map.Inv,out float value))return value;
+                        throw new InvalidDataException($"PCD 第 {i+1:N0} 点的 {names[field]} 数值无效。");
+                    }
+                    pc.X[i]=Value(x);pc.Y[i]=Value(y);pc.Z[i]=Value(z);
+                    if(reflect)pc.Intensity[i]=Reflect(Value(intensity));
+                    if(color>=0){
+                        if(types[color]=="F")pc.Color[i]=BitConverter.ToInt32(BitConverter.GetBytes(Value(color)),0)&0xffffff;
+                        else if(uint.TryParse(f[offsets[color]],NumberStyles.Integer,Map.Inv,out uint rgb))pc.Color[i]=(int)rgb&0xffffff;
+                        else throw new InvalidDataException($"PCD 第 {i+1:N0} 点的颜色值无效。");
                     }
                     i++;
                 }
-            } else {
-                byte[] data;
-                if(packed) {
-                    int compressed=rd.ReadInt32(), unpacked=rd.ReadInt32();
-                    if(compressed<=0 || unpacked!=total || compressed>fs.Length-fs.Position)
-                        throw new InvalidDataException("PCD 压缩包长与点数不一致");
-                    data=Inflate(rd.ReadBytes(compressed),total);
-                } else if(mode=="binary") {
-                    if(fs.Length-fs.Position<total) throw new InvalidDataException("PCD 数据不足");
-                    data=rd.ReadBytes(total);
-                } else throw new InvalidDataException("不支持该 PCD 编码");
-                void copy(int k, float[] target) {
-                    if(packed && sz[k]==4) Buffer.BlockCopy(data,offsets[k]*n,target,0,n*4);
-                    else {
-                        int j=packed?offsets[k]*n:offsets[k], step=packed?sz[k]:stride;
-                        for(int i=0;i<n;i++,j+=step) target[i]=sz[k]==4 ? BitConverter.ToSingle(data,j) : (float)BitConverter.ToDouble(data,j);
+                return pc;
+            }
+
+            // binary 按点交错，压缩数据按字段排列。两者共用一个块，块内偏移不随文件长度增长。
+            var data=new byte[(int)Math.Min(total,Math.Max(1024*1024,stride))];
+            for(int field=0;field<(packed?names.Length:1);field++){
+                int step=packed?sz[field]*lengths[field]:stride;
+                int Offset(int k)=>packed?0:offsets[k];
+                for(int first=0;first<n;){
+                    int take=Math.Min(n-first,data.Length/step),size=take*step;
+                    if(packed)decoder.Read(data,size);
+                    else for(int i=0;i<size;){
+                        int got=fs.Read(data,i,size-i);
+                        if(got==0)throw new EndOfStreamException("PCD 二进制数据提前结束。");
+                        i+=got;
                     }
-                }
-                copy(x,pc.X);copy(y,pc.Y);copy(z,pc.Z);
-                if(pc.Intensity!=null) {
-                    int k=intensity,j=packed?offsets[k]*n:offsets[k],step=packed?sz[k]:stride;
-                    bool signed=types[k]=="I";
-                    for(int i=0;i<n;i++,j+=step) {
-                        double v;
-                        if(types[k]=="F")v=sz[k]==4?BitConverter.ToSingle(data,j):BitConverter.ToDouble(data,j);
-                        else if(sz[k]==1)v=signed?(int)(sbyte)data[j]:data[j];
-                        else if(sz[k]==2)v=signed?(int)BitConverter.ToInt16(data,j):BitConverter.ToUInt16(data,j);
-                        else v=signed?(double)BitConverter.ToInt32(data,j):BitConverter.ToUInt32(data,j);
-                        pc.Intensity[i]=Reflect(v);
+                    void CopyAxis(int k,float[] target) {
+                        if(packed&&field!=k)return;
+                        if(step==4&&sz[k]==4)Buffer.BlockCopy(data,0,target,first*4,size);
+                        else for(int i=0,j=Offset(k);i<take;i++,j+=step)
+                            target[first+i]=sz[k]==4?BitConverter.ToSingle(data,j):(float)BitConverter.ToDouble(data,j);
                     }
-                }
-                if(color>=0) {
-                    int j=packed?offsets[color]*n:offsets[color], step=packed?4*lengths[color]:stride;
-                    for(int i=0;i<n;i++,j+=step) pc.Color[i]=BitConverter.ToInt32(data,j)&0xffffff;
+                    CopyAxis(x,pc.X);CopyAxis(y,pc.Y);CopyAxis(z,pc.Z);
+                    if(color>=0&&(!packed||field==color))
+                        for(int i=0,j=Offset(color);i<take;i++,j+=step)pc.Color[first+i]=BitConverter.ToInt32(data,j)&0xffffff;
+                    if(reflect&&(!packed||field==intensity)){
+                        int k=intensity;
+                        bool signed=types[k]=="I";
+                        for(int i=0,j=Offset(k);i<take;i++,j+=step){
+                            double v;
+                            if(types[k]=="F")v=sz[k]==4?BitConverter.ToSingle(data,j):BitConverter.ToDouble(data,j);
+                            else if(sz[k]==1)v=signed?(int)(sbyte)data[j]:data[j];
+                            else if(sz[k]==2)v=signed?(int)BitConverter.ToInt16(data,j):BitConverter.ToUInt16(data,j);
+                            else v=signed?(double)BitConverter.ToInt32(data,j):BitConverter.ToUInt32(data,j);
+                            pc.Intensity[first+i]=Reflect(v);
+                        }
+                    }
+                    first+=take;
                 }
             }
+            if(packed&&!decoder.Done)throw new InvalidDataException("PCD 解压数据比字段声明的长度更长。");
             return pc;
         }
     }

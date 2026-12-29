@@ -57,6 +57,21 @@ static class PassageTests {
         Require(!Test(car).Direct.Clear,"反色障碍漏判");
         Console.WriteLine("PASS 车身边距、软膨胀、斜距、未知、道路范围及只读对照、反色图");
         Approach(car);
+        LocalClearance(car);
+    }
+    static void LocalClearance(Vehicle car){
+        // 两侧交错占用，原平滑曲线能避碰，但车角距障碍不足 10 cm。
+        const int w=112,h=80,start=w*40+15,end=w*40+95;
+        var raw=Enumerable.Repeat((byte)254,w*h).ToArray();
+        foreach(int k in new[]{50*w+54,33*w+75,46*w+62,42*w+72})raw[k]=0;
+        var map=new Map{W=w,H=h,Resolution=.08,Pixels=raw,Free=.25,Occ=.65};
+        var grid=new Passage(map,raw,null,car);
+        var trip=grid.Check(start,end);
+        Require(!trip.Direct.Clear && trip.InBand && trip.Route.Clear && trip.Route.Buffer,
+            "交错障碍间未找到满足净空要求的曲线");
+        Require(trip.Route.Line.First()==grid.XY(start)&&trip.Route.Line.Last()==grid.XY(end)&&
+            trip.Route.Curvature<=1/car.Turn && raw.Count(p=>p==0)==4,"微调改变了端点、障碍或转弯约束");
+        Console.WriteLine("PASS 交错障碍处的局部曲线微调、限宽、净空与端点保持");
     }
     static void Approach(Vehicle car){
         // 80 cm 窄口后靠近侧墙停车。要先摆正车身，再提前转向，不能靠移动终点取得净空。

@@ -14,12 +14,12 @@ internal static class HtmlExport {
     const string Signature="<!doctype html><!-- GroundBrush RGB -->";
     const int Block=1200000;
     internal static bool IsOriginal(string path)=>path!=null&&SlicePair.Candidate(path)&&
-        path.EndsWith("_align.pcd",StringComparison.OrdinalIgnoreCase);
-    internal static string Save(string input,string savedMap=null,Action<string> report=null) {
+        (path.EndsWith("_align.pcd",StringComparison.OrdinalIgnoreCase)||path.EndsWith("_origin.pcd",StringComparison.OrdinalIgnoreCase));
+    internal static string Save(string input,string savedMap=null,Action<string> report=null,Cloud prepared=null) {
         var pair=SlicePair.Open(input);
         string source=pair.Dense;
         if(!IsOriginal(source))
-            throw new InvalidDataException("请选取 *_align.pcd 原始点云。单独的 loc、loc2 和 crop 不能代替原云。");
+            throw new InvalidDataException("请选取 *_align.pcd 或 *_origin.pcd 原始点云。单独的 loc、loc2 和 crop 不能代替原云。");
         string stem=Path.GetFileNameWithoutExtension(source);
         Directory.CreateDirectory(Folder);
         string dest=Path.Combine(Folder,stem+".html");
@@ -33,7 +33,7 @@ internal static class HtmlExport {
         string temp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             report?.Invoke("读取原版 RGB 点云");
-            var raw=new Layer(source);
+            var raw=new Layer(source,Cloud.Load(source,true,prepared));
             var advice=SliceAdvice.Estimate(raw.Points);
             report?.Invoke("核对配套图层");
             var grid=Grid(savedMap,pair);
@@ -44,7 +44,7 @@ internal static class HtmlExport {
             }
             bool indoor=grid?.Indoor??(advice.Preset==0);
             double ceiling=advice.Floor+(raw.High[2]-advice.Floor>6.2?4.35:2.42);
-            var label=stem.Substring(0,stem.Length-"_align".Length);
+            var label=stem.Substring(0,stem.LastIndexOf('_'));
             if(label.Length==0)label=stem;
             var info=new {
                 label,file=Path.GetFileName(source),original=raw.Count,indoor,cut=Math.Round(ceiling,2),
@@ -56,17 +56,32 @@ internal static class HtmlExport {
             string template=Resource("viewer.html").Replace("@@STYLE@@",Resource("style.css"))
                 .Replace("@@LOGIC@@",Resource("gl.js")+"\n"+Resource("logic.js")+"\n"+Resource("actions.js"));
             int pos=template.IndexOf("@@DATA@@",StringComparison.Ordinal);
-            using(var output=new StreamWriter(temp,false,new UTF8Encoding(false),65536)){
+            using(var output=new StreamWriter(temp,false,new UTF8Encoding(false),65536))
+            using(var stream=new MemoryStream()){
+                // 每块单独压缩，复用缓冲区。按 3 字节的整倍数编码，只有最后一段可能有填充。
+                var text=new char[32768];
+                void Embed(string key,byte[] bytes,int length) {
+                    output.Write("<script type=\"application/octet-stream\" id=\"bin-"+key+"\">");
+                    stream.SetLength(0);
+                    using(var zip=new GZipStream(stream,CompressionLevel.Optimal,true))zip.Write(bytes,0,length);
+                    for(int i=0;i<stream.Length;){
+                        int n=Math.Min(text.Length/4*3,(int)stream.Length-i);
+                        output.Write(text,0,Convert.ToBase64CharArray(stream.GetBuffer(),i,n,text,0));
+                        i+=n;
+                    }
+                    output.WriteLine("</script>");
+                    if(key=="raw0")output.WriteLine("<script>boot().catch(failed);</script>");
+                }
                 output.WriteLine(Signature);
                 output.Write(template.Substring(0,pos).Replace("@@MANIFEST@@",manifest).Replace("@@NAME@@",WebUtility.HtmlEncode(label)));
                 if(grid!=null){
                     var bits=new byte[(grid.Pixels.Length+7)/8];
                     for(int i=0;i<grid.Pixels.Length;i++)
                         if(!grid.IsOccupied(grid.Pixels[i]))bits[i>>3]|=(byte)(1<<(i&7));
-                    Embed(output,"grid",bits);
+                    Embed("grid",bits,bits.Length);
                 }
-                raw.Write(output,true,report);
-                loc?.Write(output,false,report);
+                raw.Write(Embed,true,report);
+                loc?.Write(Embed,false,report);
                 output.Write(template.Substring(pos+8));
             }
             if(File.Exists(dest))File.Replace(temp,dest,null);
@@ -92,16 +107,6 @@ internal static class HtmlExport {
         // 原版展示保留 PCD 坐标，不把姿态变换后的栅格错叠到原云。
         return m.SensorPose==null&&m.Yaw==0&&m.W<=16384&&m.H<=16384?m:null;
     }
-    static void Embed(TextWriter output,string key,byte[] bytes) {
-        output.Write("<script type=\"application/octet-stream\" id=\"bin-"+key+"\">");
-        using(var stream=new MemoryStream()){
-            using(var zip=new GZipStream(stream,CompressionLevel.Optimal,true))
-                zip.Write(bytes,0,bytes.Length);
-            output.Write(Convert.ToBase64String(stream.GetBuffer(),0,(int)stream.Length));
-        }
-        output.WriteLine("</script>");
-    }
-
     sealed class Layer {
         internal readonly Cloud Points;
         internal readonly float[] Low={float.PositiveInfinity,float.PositiveInfinity,float.PositiveInfinity};
@@ -111,8 +116,8 @@ internal static class HtmlExport {
         readonly int[] parts;
         internal int Count=>Points.Count;
         internal object Info=>new {n=Count,parts,cm,intensity=Points.Intensity!=null,extent=Extent};
-        internal Layer(string path,Cloud cloud=null) {
-            Points=cloud??Cloud.Load(path,true);
+        internal Layer(string path,Cloud cloud) {
+            Points=cloud;
             if(Points.Color==null)throw new InvalidDataException(Path.GetFileName(path)+" 缺少 rgb 或 rgba，无法生成融合真彩展示。");
             var axes=new[]{Points.X,Points.Y,Points.Z};
             cm=true;
@@ -154,23 +159,24 @@ internal static class HtmlExport {
             }
             Array.Sort(keys,order);
             if(parts.Length==1)return order;
-            var result=new int[Count];
-            int first=0,rest=parts[0];
-            for(int i=0;i<Count;i++){
-                if(i==(long)first*Count/parts[0])result[first++]=order[i];
-                else result[rest++]=order[i];
+            // 倒序将其余点原地移到末尾。首块借用已排完序的键数组，保持同键点的原有次序。
+            int first=parts[0]-1,rest=Count-1;
+            for(int i=Count-1;i>=0;i--){
+                if(i==(long)first*Count/parts[0])keys[first--]=(uint)order[i];
+                else order[rest--]=order[i];
             }
-            return result;
+            Buffer.BlockCopy(keys,0,order,0,parts[0]*sizeof(int));
+            return order;
         }
-        internal void Write(TextWriter output,bool raw,Action<string> report) {
+        internal void Write(Action<string,byte[],int> embed,bool raw,Action<string> report) {
             report?.Invoke(raw?"整理原始点云":"整理定位点云");
             var order=Order();
+            int size=cm?2:4;
+            var bytes=new byte[(size*3+4)*parts[0]];
+            var axes=new[]{Points.X,Points.Y,Points.Z};
             for(int b=0,start=0;b<parts.Length;b++) {
                 report?.Invoke((raw?"原始点云":"定位点云")+$" {b+1}/{parts.Length}");
                 int n=parts[b];
-                int size=cm?2:4;
-                var bytes=new byte[(size*3+4)*n];
-                var axes=new[]{Points.X,Points.Y,Points.Z};
                 for(int k=0;k<3;k++){
                     var a=axes[k];
                     int prev=0;
@@ -192,8 +198,7 @@ internal static class HtmlExport {
                     bytes[rgbOffset+3*n+i]=Points.Intensity?[index]??0;
                     r=red;g=green;blue=value;
                 }
-                Embed(output,(raw?"raw":"loc")+b,bytes);
-                if(raw&&b==0)output.WriteLine("<script>boot().catch(failed);</script>");
+                embed((raw?"raw":"loc")+b,bytes,rgbOffset+4*n);
                 start+=n;
             }
         }

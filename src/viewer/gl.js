@@ -191,7 +191,7 @@ function initGL(){
  G.bindTexture(G.TEXTURE_2D,navTex);G.texImage2D(G.TEXTURE_2D,0,G.R8,grid.w,grid.h,0,G.RED,G.UNSIGNED_BYTE,mask);
  G.generateMipmap(G.TEXTURE_2D);G.texParameteri(G.TEXTURE_2D,G.TEXTURE_MIN_FILTER,G.LINEAR_MIPMAP_LINEAR);
  const use=(unit,tex)=>{G.activeTexture(G.TEXTURE0+unit);G.bindTexture(G.TEXTURE_2D,tex)};
- let mode=-1;
+ let mode=-1,uploaded;
  function setup(p,f){
   G.useProgram(p.p);let u=p.u;
   G.uniform3fv(u.center,f.c);G.uniform3fv(u.rt,f.right);G.uniform3fv(u.up,f.up);G.uniform3fv(u.front,f.front);
@@ -209,7 +209,11 @@ function initGL(){
    if(G.checkFramebufferStatus(G.FRAMEBUFFER)!==G.FRAMEBUFFER_COMPLETE)throw Error('图形缓冲区不可用');
    G.bindFramebuffer(G.FRAMEBUFFER,null);
   },
-  upload(){G.bindBuffer(G.ARRAY_BUFFER,buf);G.bufferData(G.ARRAY_BUFFER,active.bytes,G.STATIC_DRAW)},
+  // 首块最大。显卡只需一个块的空间，交互时保留首块，静止时在同一深度缓冲绘制所有块。
+  upload(){
+   uploaded=active.blocks[0];
+   G.bindBuffer(G.ARRAY_BUFFER,buf);G.bufferData(G.ARRAY_BUFFER,uploaded.bytes,G.DYNAMIC_DRAW)
+  },
   render(f){
    G.viewport(0,0,dx,dy);
    G.bindFramebuffer(G.FRAMEBUFFER,fb);G.clearColor(0,0,0,0);G.clear(G.COLOR_BUFFER_BIT|G.DEPTH_BUFFER_BIT);
@@ -223,7 +227,12 @@ function initGL(){
     G.uniform1i(u.palette,3);G.uniform1i(u.mode,mode);G.uniform2fv(u.levels,colorLimits());G.uniform2f(u.zr,state.z0,state.z1);
     G.uniform1f(u.point,pointSize()*D);
     G.uniform1f(u.sweep,sweepX());G.uniform1f(u.band,Math.max(.01,span3[0]*.018));
-    G.drawArrays(G.POINTS,0,drawCount());G.bindVertexArray(null);
+    G.bindBuffer(G.ARRAY_BUFFER,buf);
+    for(const block of drawBlocks()){
+     if(uploaded!==block){G.bufferSubData(G.ARRAY_BUFFER,0,block.bytes);uploaded=block}
+     G.drawArrays(G.POINTS,0,block.n);
+    }
+    G.bindVertexArray(null);
    }
    G.bindFramebuffer(G.FRAMEBUFFER,null);G.disable(G.DEPTH_TEST);
    const u=setup(post,f);use(0,colorTex);use(1,depthTex);use(2,navTex);
@@ -239,7 +248,7 @@ function initGL(){
 }
 function sweepX(){return state.scan?data.extent[0][0]+(scanPos*1.23-.115)*span3[0]:-10000}
 function motion(){return hovering||state.spin||state.scan||quick}
-function drawCount(){return motion()?active.lod:active.n}
+function drawBlocks(){return motion()?[active.blocks[0]]:active.blocks}
 function pointSize(){
  let px=state.point;
  if(motion()&&state.source==='raw')px=Math.max(px,1.85);

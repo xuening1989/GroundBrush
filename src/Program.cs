@@ -8,13 +8,14 @@ using System.Reflection;
 using System.Globalization;
 [assembly: AssemblyTitle("GroundBrush 地面涂抹")]
 [assembly: AssemblyProduct("GroundBrush")]
-[assembly: AssemblyVersion("3.5.4.0")]
+[assembly: AssemblyVersion("3.5.7.0")]
 [assembly: InternalsVisibleTo("GroundBrush.Tests")]
 
 namespace GroundBrush {
 public sealed class Inputs {
     public string Pgm, Pcd, Yaml, Detail, Custom, Scope;
     public bool Single;
+    internal Cloud Prepared;
     public static Inputs Parse(string[] files) {
         var p=new Inputs{Single=files.Contains("--single")};
         if(p.Single)files=files.Where(s=>s!="--single").ToArray();
@@ -131,7 +132,9 @@ public sealed class Inputs {
         if(Pcd==null||Pgm==null)throw new InvalidDataException("需要同时提供 PGM 和 PCD。");
         var map=Map.Load(Pgm,Yaml,Custom);
         if(Detail==null&&!Single)Detail=FindDetail();
-        var result=new Analysis(map,Pcd,Detail,report);
+        var prepared=Prepared;
+        Prepared=null;
+        var result=new Analysis(map,Pcd,Detail,report,null,prepared);
         report?.Invoke("核对并保存道路范围");
         result.Range=RoadFile.Open(result,Scope);
         return result;
