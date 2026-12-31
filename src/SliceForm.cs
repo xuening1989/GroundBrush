@@ -109,7 +109,7 @@ internal sealed class SliceForm : Form {
         scene.SelectedIndex=0;
         hint=Caption("",20,154,277,76,false,Teal);
         summary=Caption("",20,286,277,100,true,Ink);
-        var guide=Caption("核对场景和预览后，点右下角的\n「一键生成并优化」。\n\n初版存入 map，优化图存入 output。\n保存后仍可修图。",20,394,277,138);
+        var guide=Caption("核对场景和预览后，点右下角的\n「一键生成并优化」。\n\n初版存入 map，优化图存入 output。\n彩色地形图存入 terrain。",20,394,277,138);
         var settings=new List<Control>{negative};
         Button toggle=null;
         toggle=ActionButton("更多参数与保存方式",20,231,277,()=>ShowSettings(summary.Visible));

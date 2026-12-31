@@ -90,7 +90,37 @@ internal sealed class SliceAdvice {
     public string Reason;
     public double Floor;
     public bool Planes;
-    internal static SliceAdvice Estimate(Cloud pc) {
+    float groundLow=float.PositiveInfinity,groundHigh=float.NegativeInfinity;
+    // 对每平方米只取一票。先找相邻地块也支持的低面，再排除与主要地势脱节的屋面。
+    void EstimateGround(Cloud pc,int stride) {
+        var tiles=new Dictionary<(int,int),float>();
+        for(int i=0;i<pc.Count;i+=stride) {
+            float x=pc.X[i],y=pc.Y[i],z=pc.Z[i];
+            if(!Analysis.Finite(x)||!Analysis.Finite(y)||!Analysis.Finite(z))continue;
+            var key=((int)Math.Floor(x),(int)Math.Floor(y));
+            if(!tiles.TryGetValue(key,out float old)||z<old)tiles[key]=z;
+        }
+        var heights=new List<float>();
+        foreach(var tile in tiles) {
+            var (x,y)=tile.Key;
+            int count=0;
+            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++)
+                if(tiles.TryGetValue((x+dx,y+dy),out float z)&&Math.Abs(z-tile.Value)<=.30)count++;
+            if(count>=6)heights.Add(tile.Value);
+        }
+        heights.Sort();
+        // 独立下层也要保留。高处零散的平顶不能抬高全图的切割上限。
+        for(int first=0;first<heights.Count;) {
+            int end=first+1;
+            while(end<heights.Count&&heights[end]-heights[end-1]<=.4)end++;
+            if(end-first>=14) {
+                groundLow=Math.Min(groundLow,heights[first]);
+                if(end-first>=heights.Count*.05)groundHigh=heights[end-1];
+            }
+            first=end;
+        }
+    }
+    internal static SliceAdvice Estimate(Cloud pc,bool forCut=true) {
         // 分位数避开飞点。水平地面与顶面同时成峰时，优先推荐单层室内模板。
         var levels=new List<float>();
         int step=Math.Max(1,pc.Count/350000);
@@ -120,14 +150,20 @@ internal sealed class SliceAdvice {
         bool indoor=pair||span<5.5&&bottom.share>=.045;
         string info=pair?$"地面 {bottom.z:F2} m，顶面 {top.z:F2} m":
             $"主要高度跨度 {span:F1} m"+(span<6?"，请核对场景":"");
-        return new SliceAdvice{Preset=indoor?0:1,Reason=info,Floor=bottom.z,Planes=pair};
+        var advice=new SliceAdvice{Preset=indoor?0:1,Reason=info,Floor=bottom.z,Planes=pair};
+        if(forCut&&!indoor)advice.EstimateGround(pc,step);
+        return advice;
     }
     internal SliceSettings Suggest() {
         var spec=SliceSettings.Parse(SliceSettings.Template(Preset));
-        // 只在地面、顶面都明显且原模板没有坐标变换时校正室内楼层高程。
-        if(Planes&&Math.Abs(Floor)>.25&&spec.Pose.All(d=>d==0)&&!spec.Negative) {
+        if(spec.Negative||spec.Pose.Any(d=>d!=0))return spec;
+        if(Planes&&Math.Abs(Floor)>.25) {
             double bias=Math.Round(Floor,2);
             spec.Low+=bias;spec.High+=bias;
+        } else if(Preset==1 && (groundLow<spec.Low||groundHigh>spec.High)) {
+            // 主地面超出模板时再扩展。下端包含阶梯下方的稀疏回波，上端覆盖离地障碍带。
+            spec.Low=Math.Min(spec.Low,Math.Floor(groundLow-3));
+            spec.High=Math.Max(spec.High,Math.Ceiling(groundHigh+3));
         }
         return spec;
     }

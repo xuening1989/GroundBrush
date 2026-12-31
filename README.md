@@ -28,10 +28,13 @@ For an existing map, choose **打开文件**. Review the mask before running **�
 | `output/` | Optimized PGM, matching YAML, and the localization PCD when available. |
 | `roi/` | Automatic and edited region masks for cleanup. |
 | `html/` | Standalone 3D pages named after the original clouds. |
+| `terrain/` | Color terrain PNGs with the same base name and pixel grid as the saved maps. |
 
 ## Map export
 
-For the example above, `output/` contains `park_align_ground.pgm`, `park_align_ground.yaml` and, when paired, `park_align_ground.pcd`. The YAML points to the neighboring PGM. The PCD is an unchanged copy of the localization cloud. If no matching cloud is available, the app saves the PGM and YAML only.
+For the example above, `output/` contains `park_align_ground.pgm`, `park_align_ground.yaml` and, when paired, `park_align_ground.pcd`. The YAML points to the neighboring PGM. The PCD is an unchanged copy of the localization cloud.
+
+Each optimized or edited map also produces `terrain/park_align_ground.png` beside the application. Click **地形** (Terrain) above the left pane to inspect it. Blue through yellow shows lower to higher surfaces within the scan. Orange highlights local height changes. Gray indicates sparse or irregular returns, and pale gray indicates missing returns. The PNG shows the measured terrain independently of brush edits. Use the paired PGM and YAML for navigation. Initial-only saves skip the PNG.
 
 - **保存地图三件套** saves all three files. **另存为…** lets you choose a new location or base name. Repeated default saves add the same suffix to the whole set. Explicit names and batch jobs refuse overwrites.
 - Keep the PGM and YAML together. The initial grid origin is derived from the filtered points. Always use the metadata from the same cut. A slicing transform does not change the copied localization cloud.
@@ -46,6 +49,10 @@ For the example above, `output/` contains `park_align_ground.pgm`, `park_align_g
 | --- | --- | --- | --- | --- |
 | Indoor | 0.02 m | 0.10 to 1.80 m | 0.5 m | 10 |
 | Outdoor | 0.08 m | −6.5 to 6.5 m | 0.5 m | 10 |
+
+For a street with several levels, keep **自动推荐** or use `--preset auto`. With zero pose and normal height selection, the app samples local low surfaces and expands the outdoor range when supported terrain extends beyond the preset. Explicit presets and imported slicing YAML keep their specified bounds. Recut the original PCD to recover returns omitted by an older slice. Use the new YAML because the map origin and dimensions may change.
+
+Cleanup checks returns relative to the local surface. Repeated steps can identify separate landings while the stair flight remains blocked. The app checks floors under overhead structures and the upper edge of a measured drop. Inspect thresholds, unobserved gaps and stacked levels separately. A single 2D grid cannot describe two routes at different heights in the same cell.
 
 Z is measured after the configured inverse pose transform. Distances use metres and rotations use radians. The automatic indoor preset may adjust for a floor offset when it detects both floor and ceiling. Check the preview on ramps, tall workshops and multi-level scans. Folder selection prefers an original cloud over its matching `_loc` and skips `_crop*` and `_loc2`. Select a file explicitly if the folder contains more than one site.
 
@@ -152,7 +159,7 @@ Use Windows x64, PowerShell 7.3 or later, Visual Studio 2022 Build Tools with .N
 .\build.ps1 -Test -Package
 ```
 
-The first command builds the application. The second runs synthetic tests in a temporary folder. The third tests and writes `dist\GroundBrush-Windows-x64.zip`. The window tests require a Windows desktop session. The package contains the program, two slicing templates, documentation, the synthetic preview and the license. Its four data directories are empty.
+The first command builds the application. The second runs synthetic tests in a temporary folder. The third tests and writes `dist\GroundBrush-Windows-x64.zip`. The window tests require a Windows desktop session. The package contains the program, two slicing templates, documentation, the synthetic preview and the license. Its data directories are empty.
 
 To change the app version, edit only `AssemblyVersion` in `src/Program.cs`. The interface shows the first three components. Keep the generated ZIP filename when publishing a release so the download link stays valid.
 

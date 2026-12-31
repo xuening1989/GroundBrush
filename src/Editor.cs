@@ -266,9 +266,12 @@ public sealed class Editor {
         Buffer.BlockCopy(A.Allowed,0,savedRoads,0,savedRoads.Length);delta=0;
     }
     public void Save(string path) {
+        using(var terrain=TerrainMap.Render(A))Save(path,terrain);
+    }
+    internal void Save(string path,Bitmap terrain) {
         Commit();
         if(ScopeDirty)SaveRoad();
-        A.Map.Save(path,Pixels,A.Source,Loc);
+        A.Map.Save(path,Pixels,A.Source,Loc,terrain);
         SavedRevision=Revision;
     }
 }

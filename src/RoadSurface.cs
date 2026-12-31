@@ -8,7 +8,7 @@ public sealed partial class Analysis {
         return (r-l+1)*(b-t+1);
     }
     // 先判断成片的道路范围，是否可以把具体占用格擦成空闲仍由同格高度证据决定。
-    byte[] RoadSurface(byte[] near,bool[] envelope) {
+    byte[] RoadSurface(byte[] near,bool[] envelope,bool stepped) {
         int n=W*H;
         var road=new byte[n];
         var support=new int[n];
@@ -54,6 +54,9 @@ public sealed partial class Analysis {
             RecoverPavement(road,near,envelope,vegetation,support,gap,r0,width/10);
             RecoverPavement(road,near,envelope,vegetation,support,gap,r0,width/10,true);
             RecoverOverlap(road,vegetation,support,gap);
+            // 多层步道旁的独立大厅只补本格，不作为道路扩张的起点。
+            if(stepped)for(int k=0;k<n;k++)
+                if(road[k]==0 && Class[k]==Kind.High && near[k]==Measured && CoveredFloor(k,near))road[k]=255;
         }
         return road;
     }
@@ -87,6 +90,20 @@ public sealed partial class Analysis {
                 if(Bottom[b]<floor-.072 || (Top[b]>floor+.046&&Bottom[b]<=floor+3.04))return true;
             }
         return false;
+    }
+    // 入口会使大厅内区和主路分开。仅在连续地板和顶面都实测到时纳入独立范围。
+    bool CoveredFloor(int k,byte[] repeated) {
+        if(NearDrop(k)||UnmappedReturn(k))return false;
+        int x=k%W,y=k/W,r=(int)Math.Ceiling(1/R);
+        if(x<r||y<r||x+r>=W||y+r>=H)return false;
+        int missing=0,limit=(2*r+1)*(2*r+1)/20;
+        for(int j=y-r;j<=y+r;j++)for(int i=x-r;i<=x+r;i++) {
+            int b=j*W+i;
+            if(Region[b]==Region[k] && Class[b]==Kind.High && repeated[b]==Measured &&
+               Math.Abs(Top[b]-Top[k])<1 && Math.Abs(Bottom[b]-Floor[b])<=.03)continue;
+            if(++missing>limit)return false;
+        }
+        return true;
     }
     // 原云切图会把整片路面投成占用。只在生成自动范围时沿连续实测地面收回边缘，
     // 不改高度分类，不越过空白、障碍或未确认地面。复用已完成求和和距离计算的缓冲区。

@@ -100,7 +100,7 @@ public class Map {
     internal static bool Taken(string pgm,bool export=false) {
         bool Exists(string path)=>File.Exists(path)||Directory.Exists(path);
         return Exists(pgm)||Exists(Path.ChangeExtension(pgm,".yaml"))||Exists(Path.ChangeExtension(pgm,".yml"))
-            ||(export&&Exists(Path.ChangeExtension(pgm,".pcd")));
+            ||(export&&(Exists(Path.ChangeExtension(pgm,".pcd"))||Exists(TerrainMap.PathFor(pgm))));
     }
     internal string NextOutput() {
         string name=Path.GetFileNameWithoutExtension(FileName)+"_ground";
@@ -109,7 +109,7 @@ public class Map {
             if(!Taken(path,true))return path;
         }
     }
-    public void Save(string path,byte[] pixels,string source=null,string loc=null) {
+    public void Save(string path,byte[] pixels,string source=null,string loc=null,System.Drawing.Bitmap terrain=null) {
         string pgm=Path.ChangeExtension(Path.GetFullPath(path),".pgm"), yaml=Path.ChangeExtension(pgm,".yaml");
         string pcd=Path.ChangeExtension(pgm,".pcd");
         if (pgm.EndsWith(".roi.pgm",StringComparison.OrdinalIgnoreCase))
@@ -125,7 +125,8 @@ public class Map {
         // 只记录制图文件名，不带本机路径。重开优化图时不能把同名定位云误当原云。
         text=Regex.Replace(text,"(?m)^"+Regex.Escape(SourceMark)+@"[^\n]*\n?","");
         if(loc!=null)text=SourceMark+Path.GetFileName(source)+"\n"+text;
-        string tmp=pgm+"."+Guid.NewGuid().ToString("N")+".tmp";
+        string suffix="."+Guid.NewGuid().ToString("N")+".tmp";
+        string tmp=pgm+suffix,png=terrain==null?null:TerrainMap.PathFor(pgm);
         try {
             using (var fs=new FileStream(tmp,FileMode.CreateNew)) {
                 byte[] head=Encoding.ASCII.GetBytes($"P5\n{W} {H}\n255\n");
@@ -136,19 +137,26 @@ public class Map {
                 File.Copy(loc,tmp+".pcd");
                 if(new FileInfo(tmp+".pcd").Length==0)throw new InvalidDataException("定位点云为空，未导出。");
             }
-            // 三份文件先写完，最后发布 YAML。失败只撤回本次成功改名的文件。
-            bool movedCloud=false;
+            if(png!=null) {
+                Directory.CreateDirectory(Path.GetDirectoryName(png));
+                terrain.Save(png+suffix,System.Drawing.Imaging.ImageFormat.Png);
+            }
+            // 分目录写临时文件，最后发布 YAML。失败只撤回本次成功改名的文件。
+            bool movedCloud=false,movedImage=false;
             File.Move(tmp,pgm);
             try {
                 if(loc!=null){File.Move(tmp+".pcd",pcd);movedCloud=true;}
+                if(png!=null){File.Move(png+suffix,png);movedImage=true;}
                 File.Move(tmp+".yaml",yaml);
             }catch{
+                if(movedImage)File.Delete(png);
                 if(movedCloud)File.Delete(pcd);
                 File.Delete(pgm);
                 throw;
             }
         } finally {
             File.Delete(tmp);File.Delete(tmp+".yaml");File.Delete(tmp+".pcd");
+            if(png!=null&&File.Exists(png+suffix))File.Delete(png+suffix);
         }
     }
 }

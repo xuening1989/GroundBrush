@@ -7,9 +7,10 @@ namespace GroundBrush {
 internal sealed class Renderer : IDisposable {
     readonly Editor E;
     readonly Analysis A;
-    readonly int[] points;
     readonly int[] buffer;
     public Bitmap Photo,Original,Output,Overlay;
+    Bitmap terrain;
+    internal Bitmap Terrain=>terrain??(terrain=TerrainMap.Render(A));
     public static int RGB(int i)=>unchecked((int)0xff000000)|i;
     public static int Gray(int v)=>RGB(v*0x010101);
     public static Color Green=Color.FromArgb(0,154,117), Blue=Color.FromArgb(24,116,230),
@@ -23,7 +24,7 @@ internal sealed class Renderer : IDisposable {
     public Renderer(Editor ed) {
         E=ed; A=ed.A;
         int w=A.W,h=A.H;
-        buffer=new int[w*h];points=new int[w*h];
+        buffer=new int[w*h];var points=new int[w*h];
         for(int k=0;k<buffer.Length;k++){
             buffer[k]=Gray(A.Map.Pixels[k]);
             if(Analysis.Finite(A.Bottom[k]))points[k]=Tone(A.Colors[k],A.Bottom[k]);
@@ -118,7 +119,7 @@ internal sealed class Renderer : IDisposable {
         return ToBitmap(w,h,img);
     }
     public void Dispose() {
-        Photo?.Dispose();Original?.Dispose();Output?.Dispose();Overlay?.Dispose();
+        Photo?.Dispose();Original?.Dispose();Output?.Dispose();Overlay?.Dispose();terrain?.Dispose();
     }
 }
 }

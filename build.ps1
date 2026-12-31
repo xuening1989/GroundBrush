@@ -20,7 +20,7 @@ $resources = @('/resource:config\vehicle.yaml,Vehicle.yaml',"/resource:config\$(
 foreach ($name in @('viewer.html','style.css','gl.js','logic.js','actions.js')) {
     $resources += "/resource:src\viewer\$name,Viewer.$name"
 }
-$folders = @('map','roi','output','html')
+$folders = @('map','roi','output','html','terrain')
 $dir = $null
 Push-Location -LiteralPath $PSScriptRoot
 try {

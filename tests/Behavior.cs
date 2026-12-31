@@ -309,6 +309,11 @@ class Behavior {
         Check(output!=blocked,"未跳过 PCD 重名");
         e.Save(output);
         var file=Map.Load(output);
+        string terrain=TerrainMap.PathFor(output);
+        using(var png=new Bitmap(terrain)){
+            Check(png.Width==a.W&&png.Height==a.H&&png.GetPixel(40,40)!=png.GetPixel(85,40),
+                "地形图尺寸或实测颜色错误");
+        }
         Check(file.Pixels.SequenceEqual(e.Pixels)&&file.Text.Contains("image: '"+Path.GetFileName(output)+"'")&&
             File.ReadAllBytes(Path.ChangeExtension(output,".pcd")).SequenceEqual(File.ReadAllBytes(loc)),"三件套内容不符");
         var again=Inputs.Parse(new[]{output});
@@ -321,6 +326,12 @@ class Behavior {
         e.Save(second);
         Check(!e.MapDirty&&Map.Load(second).Pixels.SequenceEqual(e.Pixels)&&
             File.ReadAllBytes(Path.ChangeExtension(second,".pcd")).SequenceEqual(File.ReadAllBytes(loc)),"手改后重试三件套");
+        Check(File.ReadAllBytes(terrain).SequenceEqual(File.ReadAllBytes(TerrainMap.PathFor(second))),"改图影响了点云地形");
+        string taken=a.Map.NextOutput();
+        Text(TerrainMap.PathFor(taken),"用户展示图");
+        Fails(()=>e.Save(taken));
+        Check(a.Map.NextOutput()!=taken&&!File.Exists(taken)&&File.ReadAllText(TerrainMap.PathFor(taken))=="用户展示图",
+            "地形图重名没有整套避让");
         File.Copy(dense,loc,true);
         Check(Inputs.Parse(new[]{output}).Pcd==null,"换场地后复用了同名旧制图点云");
         File.Delete(loc);
@@ -503,6 +514,39 @@ class Behavior {
         Check(File.ReadAllText(page)=="用户页面","不得覆盖其他同名 HTML");
         Console.WriteLine("PASS HTML 独立生成、点色对应、原云匹配、刷新和失败保留");
     }
+    static void Terraces() {
+        // 两层平台之间有五级楼梯，低处有大厅、细杆和路缘。高空少量回波不能决定整图切片。
+        var points=new List<string>{"0 0 -10"}; // 固定原点，让后续回波落在格心。
+        for(int y=0;y<132;y++)for(int x=0;x<300;x++){
+            double z=x<140?-10:-10+.15*Math.Min(5,(x-140)/5+1);
+            if(y>=102)z-=.17;
+            void Add(double h)=>points.Add(FormattableString.Invariant($"{(x+.5)*.08:F4} {(y+.5)*.08:F4} {h:F4}"));
+            Add(z);Add(z+.003);
+            if(x<77)Add(z+5);
+            if(x<8)Add(32);
+            if(x==55&&y==61)Add(z+.09);
+            if(x==201&&y==51)Add(z+.13);
+        }
+        string source=Name("台阶_align.pcd");
+        Text(source,"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        var cloud=Cloud.Load(source);
+        var p=SliceAdvice.Estimate(cloud).Suggest();
+        Check(p.Low< -10.17&&p.High>=6.5&&p.High<32,"漏切低层或跟随高空回波");
+        var cut=Slicer.Cut(cloud,p);
+        var inputs=Slicer.SaveInitial(cut,source,Name("台阶.pgm"),true);
+        var a=inputs.Analyze();
+        var e=new Editor(a);e.Auto();
+        int At(int x,int y)=>a.Index((float)((x+.5)*.08),(float)((y+.5)*.08));
+        bool Free(int x,int y)=>a.Map.IsFree(e.Pixels[At(x,y)]);
+        Check(Free(32,45)&&Free(112,45)&&Free(227,45),"顶面覆盖的大厅或独立平台未清理");
+        Check(!Free(55,61)&&!Free(201,51),"平台低障碍丢失");
+        for(int y=18;y<80;y++)
+            Check(!Free(150,y)&&!Free(152,y),"踏步被清空");
+        Check(!Free(75,101)||!Free(75,102),"下层路缘消失");
+        var trip=new Passage(a.Map,e.Pixels,null,Vehicle.Default).Check(At(112,45),At(227,45));
+        Check(!trip.Direct.Clear&&!trip.InBand,"仅凭白格误穿楼梯");
+        Console.WriteLine("PASS 高差自适应、大厅、分层平台、台阶禁行、路缘与低障碍");
+    }
     static void Slices() {
         var indoor=SliceSettings.Parse(SliceSettings.Template(0));
         var outdoor=SliceSettings.Parse(SliceSettings.Template(1));
@@ -635,6 +679,8 @@ class Behavior {
             var ed=f.Ed;
             var a=ed.A;
             Draw("overview");
+            Click("地形");Draw("terrain");Click("俯视");
+            Check(ed.Changed==0&&!ed.Dirty,"切换地形视图不应编辑地图");
             Click("更多工具");
             Click("仅清高处投影");
             Check(ed.Changed==a.HighCount&&ed.Changed>0,"仅清高处投影");
@@ -750,7 +796,7 @@ class Behavior {
         Directory.CreateDirectory("validation");
         try {
             Application.EnableVisualStyles();
-            Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();HtmlPages();ExportBundle();
+            Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();Terraces();HtmlPages();ExportBundle();
             EdgeEvidence();OutdoorPavement();RepeatedPaving();PassageTests.Synthetic();
             File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
             Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});

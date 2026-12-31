@@ -34,7 +34,7 @@ internal static class HtmlExport {
         try{
             report?.Invoke("读取原版 RGB 点云");
             var raw=new Layer(source,Cloud.Load(source,true,prepared));
-            var advice=SliceAdvice.Estimate(raw.Points);
+            var advice=SliceAdvice.Estimate(raw.Points,false);
             report?.Invoke("核对配套图层");
             var grid=Grid(savedMap,pair);
             Layer loc=null;

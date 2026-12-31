@@ -22,7 +22,9 @@ public sealed class MainForm : Form {
     internal Rectangle LeftMap { get; private set; }
     internal Rectangle RightMap { get; private set; }
     internal int View=0;
-    internal bool ThreeD;
+    enum CloudView { Top, Terrain, Orbit }
+    CloudView cloudView;
+    bool ThreeD=>cloudView==CloudView.Orbit;
     bool busy,down,panning,rotating,boxing,dirtyBitmap=true,single,forceWarned;
     Point cursor=new Point(-1,-1),start,last,grab;
     double cx,cy,zoom=1,angle=-.45,pitch=.81,baseX,baseY,baseAngle,basePitch;
@@ -190,7 +192,7 @@ public sealed class MainForm : Form {
             });
             if(IsDisposed){result.Item2.Dispose();return;}
             images?.Dispose(); Ed=result.Item1; images=result.Item2;Files=p;
-            ResetCamera(); ClearScan();Mode=Tool.Pan;View=3;ThreeD=false;forceWarned=false;dirtyBitmap=true;
+            ResetCamera(); ClearScan();Mode=Tool.Pan;View=3;cloudView=CloudView.Top;forceWarned=false;dirtyBitmap=true;
             status=A.Indoor?$"室内 · 可自动清理 {A.AutoCount:N0} 格。分类图橙色需复核，手动编辑不受范围限制。":
                 $"共 {A.AutoCount:N0} 个候选格，含 {A.HighCount:N0} 个高处投影。"+
                 A.Range.Origin+" · "+Path.GetFileName(A.Range.FileName)+"　请核对浅绿色范围，必要时补选或排除，再清地面。";
@@ -214,10 +216,10 @@ public sealed class MainForm : Form {
         status=n>0?"已恢复本次自动识别范围，可撤销。点击保存范围后才会替换上次手改结果。":"已是本次自动识别范围。";
     }
     void ExportMap(string path,string prefix="") {
-        Ed.Save(path);
+        Ed.Save(path,images.Terrain);
         string result=Ed.Loc==null?"未匹配到 _loc.pcd，仅保存 PGM + YAML":
             A.Map.SensorPose!=null?"已保存三件套。切图有位姿变换，使用前核对定位坐标系":"已保存 PGM + YAML + 定位 PCD";
-        status=prefix+result+"  ·  "+path;
+        status=prefix+result+"  ·  地形图已存入 terrain  ·  "+path;
     }
     void SaveMap(bool chooseName=false) {
         try {
@@ -282,7 +284,7 @@ public sealed class MainForm : Form {
         using(var form=new PassForm(Ed,images.Photo)) {
             form.ShowDialog(this);
             if(form.Target<0)return;
-            ClearScan();ThreeD=false;FocusOn(form.Target);
+            ClearScan();cloudView=CloudView.Top;FocusOn(form.Target);
             status="已定位通行复核位置。请核对点云、周围障碍和实际通道后再编辑。";
         }
     }
@@ -595,9 +597,12 @@ public sealed class MainForm : Form {
         Round(g,Color.White,new RectangleF(r.X-1,y-2,r.Width+2,r.Height+47),8,Line);
         LabelAt(g,left?"点云":View==3?"道路范围":"占据栅格",r.X+13,y,left?55:85,43,15,Ink,true);
         if(left){
-            LabelAt(g,(A.Indoor?"室内":A.Detail!=null?"双点云":A.Sparse?"稀疏点云":"实测点云")+(" · "+(Ed.ScopeDirty?"范围未保存":A.Range.Origin)),r.X+70,y,r.Width-254,43,12,Accent,true);
-            Btn(g,"俯视",r.Right-176,y+6,70,()=>{ThreeD=false;ResetOrbit();},!ThreeD,true,0,29);
-            Btn(g,"三维旋转",r.Right-100,y+6,88,()=>{ThreeD=true;ResetOrbit();status="左图拖动旋转，右键平移，滚轮缩放。请在右图编辑。";},ThreeD,true,0,29);
+            string info=cloudView==CloudView.Terrain?"蓝低黄高 · 橙色高差":
+                (A.Indoor?"室内":A.Detail!=null?"双点云":A.Sparse?"稀疏点云":"实测点云")+(" · "+(Ed.ScopeDirty?"范围未保存":A.Range.Origin));
+            LabelAt(g,info,r.X+70,y,r.Width-310,43,12,Accent,true);
+            Btn(g,"俯视",r.Right-232,y+6,60,()=>{cloudView=CloudView.Top;ResetOrbit();},cloudView==CloudView.Top,true,0,29);
+            Btn(g,"地形",r.Right-166,y+6,60,()=>{cloudView=CloudView.Terrain;ResetOrbit();status="蓝低黄高，橙线表示局部高差。地形图只供展示，通行请核对右图。";},cloudView==CloudView.Terrain,true,0,29);
+            Btn(g,"三维旋转",r.Right-100,y+6,88,()=>{cloudView=CloudView.Orbit;ResetOrbit();status="左图拖动旋转，右键平移，滚轮缩放。请在右图编辑。";},ThreeD,true,0,29);
         } else if(View==3) {
             LabelAt(g,$"{A.RoadCells:N0} 格　·　{A.RoadCells*A.R*A.R:N1} m²",r.X+96,y,r.Width-302,43,13,Accent,true);
             LabelAt(g,Ed.Changed>0?$"范围内仍占用 {images.Remaining:N0} 格":$"可清 {A.AutoCount:N0}　高处 {A.HighCount:N0}",r.Right-206,y,194,43,12,Ink,false,2);
@@ -617,7 +622,7 @@ public sealed class MainForm : Form {
             g.DrawImage(orbit,r);
             g.Restore(state);return;
         }
-        var bitmap=left?images.Photo:View==0?images.Output:View==2?images.Original:images.Overlay;
+        var bitmap=left?(cloudView==CloudView.Terrain?images.Terrain:images.Photo):View==0?images.Output:View==2?images.Original:images.Overlay;
         double z=scale;
         float ox=(float)(r.X+r.Width*.5-cx*z),oy=(float)(r.Y+r.Height*.5-cy*z);
         g.InterpolationMode=z*D>=1?InterpolationMode.NearestNeighbor:InterpolationMode.HighQualityBilinear;

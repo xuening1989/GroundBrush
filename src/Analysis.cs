@@ -49,7 +49,7 @@ public sealed partial class Analysis {
             progress?.Invoke("读取补充点云");
             Points=SliceSettings.Aligned(Cloud.Load(detail),map.SensorPose);
         }
-        var advice=SliceAdvice.Estimate(Points);
+        var advice=SliceAdvice.Estimate(Points,false);
         Indoor=map.Indoor??advice.Planes;
         progress?.Invoke("核对地图原点与投影");
         Match(pc);
@@ -241,19 +241,108 @@ public sealed partial class Analysis {
         for(int i=0;i<patches.Length;i++) {
             if(sizes[patches[i].Group]<min)patches[i].Group=0;
         }
+        // 路缘两侧同时进入拟合窗口时，靠道路一侧也可能丢掉一条平地。
+        // 仅从原有坡面向外核对一块。用另外两排的实测落差保留路缘本身。
+        if(!Indoor&&tile>=2)FitCurbEdges();
         for(int y=0;y<H;y++) for(int x=0;x<W;x++) {
             int k=y*W+x, u=x/tile,v=y/tile;
             var p=patches[v*nx+u];
             if(p.Group==0)continue;
+            float z=(float)(p.Z+p.Dx*((x+.5)/tile-u-.5)+p.Dy*((y+.5)/tile-v-.5));
+            if(!p.Good && (!Finite(Bottom[k])||Bottom[k]<z-.025||Top[k]>z+.025||Top[k]-Bottom[k]>.030))continue;
             Region[k]=p.Group;
-            Floor[k]=(float)(p.Z+p.Dx*((x+.5)/tile-u-.5)+p.Dy*((y+.5)/tile-v-.5));
+            Floor[k]=z;
         }
     }
 
-    // 主路和支路必须属于同一连续坡面，孤立的车顶、楼板和台阶平台不能自动填成路。
+    void FitCurbEdges() {
+        int[] directions={1,-1,nx,-nx};
+        for(int y=4;y<ny-4;y++)for(int x=4;x<nx-4;x++){
+            int k=y*nx+x;
+            if(patches[k].Group!=0||double.IsNaN(patches[k].Mid))continue;
+            foreach(int d in directions) {
+                var p=patches[k-d];
+                if(!p.Good||p.Group==0)continue;
+                // 对面必须是独立拟合的下层地面，连续向下的楼梯不作路缘处理。
+                var lower=patches[k+4*d];
+                if(!lower.Good||lower.Group==0||lower.Group==p.Group)continue;
+                int side=Math.Abs(d)==1?nx:1;
+                double rise=Math.Sign(d)*(side==nx?p.Dx:p.Dy);
+                double across=side==nx?p.Dy:p.Dx;
+                bool curb=true;
+                for(int j=-1;j<=1;j++) {
+                    int b=k+j*side;
+                    double z=p.Z+rise+j*across;
+                    double drop=z+2*rise-patches[b+2*d].Mid;
+                    if(!patches[b-d].Good||patches[b-d].Group!=p.Group ||
+                       !patches[b+4*d].Good||patches[b+4*d].Group!=lower.Group ||
+                       !(Math.Abs(patches[b+2*d].Mid-patches[b+4*d].Z)<=.040 &&
+                       Math.Abs(patches[b].Mid-z)<=.020 &&
+                       Math.Abs(patches[b+d].Mid-z-rise)<=.030 && drop>=.09 && drop<=.25)){
+                        curb=false;break;
+                    }
+                }
+                if(!curb)continue;
+                p.Z+=rise;p.Mid=patches[k].Mid;p.Good=false;
+                patches[k]=p;break;
+            }
+        }
+    }
+
+    // 台阶仅证明两端有独立平台，不能作为车辆连通关系。
+    HashSet<int> StairPlatforms(int main,byte[] bits) {
+        var links=new Dictionary<(int a,int b),int>();
+        int margin=Math.Max(1,(int)Math.Round(.40/R)),limit=(int)Math.Ceiling(5/R);
+        void Scan(int start,int length,int stride) {
+            int last=-1;
+            for(int x=0,k=start;x<length;x++,k+=stride) {
+                int b=Region[k];
+                if(b==0)continue;
+                int prev=last;last=x;
+                if(prev<margin||x+margin>=length||x-prev>limit)continue;
+                int a=Region[start+prev*stride];
+                if(a==b)continue;
+                int i=start+(prev-margin)*stride,j=k+margin*stride;
+                if(Region[i]!=a||Region[j]!=b||(bits[i]&10)!=10||(bits[j]&10)!=10)continue;
+                double dz=Bottom[j]-Bottom[i];
+                if(Math.Abs(dz)<.23)continue;
+                int sign=Math.Sign(dz),first=0,end=0;
+                // 多次同向抬升，踏面之间有实测平段。空洞、反跳和大落差均断开。
+                for(int s=i+stride;s<=j;s+=stride) {
+                    double rise=sign*(Bottom[s]-Bottom[s-stride]);
+                    if(!(rise>=-.038&&rise<=.225)){end=0;break;}
+                    if(rise<=.08)continue;
+                    if(end!=0&&s-end<2*stride){end=0;break;}
+                    if(first==0)first=s;
+                    end=s;
+                }
+                if(end<=first)continue;
+                var pair=a<b?(a,b):(b,a);
+                links.TryGetValue(pair,out int count);
+                links[pair]=count+1;
+            }
+        }
+        for(int y=0;y<H;y++)Scan(y*W,W,1);
+        for(int x=0;x<W;x++)Scan(x,H,W);
+        var platforms=new HashSet<int>{main};
+        int before;
+        do {
+            before=platforms.Count;
+            foreach(var link in links) {
+                if(link.Value*R<.30)continue;
+                var (a,b)=link.Key;
+                if(platforms.Contains(a))platforms.Add(b);
+                if(platforms.Contains(b))platforms.Add(a);
+            }
+        }while(platforms.Count!=before);
+        platforms.Remove(main);
+        return platforms;
+    }
+    // 主路和普通支路仍须同坡面，其他平台必须另有连续踏步和实测内区支持。
     // 先在有净空的地面内部找连通区，再向实测边缘回扩，防止穿过车身间隙和栏杆。
-    bool[] Interior(byte[] bits,out bool[] envelope) {
+    bool[] Interior(byte[] bits,out bool[] envelope,out bool stepped) {
         int n=Region.Length, wide=0,multiple=0;
+        stepped=false;
         envelope=new bool[n];
         var gap=new int[n];
         var small=new int[n];
@@ -308,6 +397,8 @@ public sealed partial class Analysis {
         Distance(q);
         // 保持主路范围不变。支路单独计算到内区的距离，仅供后续实测复核。
         branches.Remove(winner);
+        var platforms=!Sparse && string.IsNullOrEmpty(Detail)?StairPlatforms(group,bits):null;
+        stepped=platforms!=null && platforms.Count>0;
         if(branches.Count>0) {
             for(int k=0;k<n;k++)
                 small[k]=Region[k]==group && small[k]!=0 && branches.Contains(small[k])?0:1000000;
@@ -331,7 +422,12 @@ public sealed partial class Analysis {
         int margin=Sparse?(int)Math.Ceiling(.23/R*10):0;
         int range=Math.Min(Math.Max(W,H),(int)Math.Ceiling(1.65/R));
         for(int k=0;k<n;k++) {
-            if(Region[k]!=group||gap[k]==0)continue;
+            if(gap[k]==0)continue;
+            if(Region[k]!=group) {
+                if(stepped && platforms.Contains(Region[k]) &&
+                   (bits[k]&11)==10 && !NearDrop(k))ok[k]=envelope[k]=true;
+                continue;
+            }
             if(q[k]>radius+10) {
                 if(branches.Count>0 && small[k]<=radius+10)ok[k]=true;
                 continue;
@@ -393,7 +489,7 @@ public sealed partial class Analysis {
         }
         check(Points,Cell);
         if(Points!=initial)check(initial,null);
-        var safe=InteriorMask=Interior(near,out var envelope);
+        var safe=InteriorMask=Interior(near,out var envelope,out bool stepped);
         for(int k=0;k<Class.Length;k++) {
             if(!Map.IsOccupied(Map.Pixels[k]))continue;
             byte bits=near[k];
@@ -409,7 +505,8 @@ public sealed partial class Analysis {
                 if(alone)bits=2;
             }
             bool split=Top[k]-Bottom[k]>=.078 && Top[k]-Floor[k]<=3;
-            if(safe[k] && !split && (bits&3)==2) {
+            if(safe[k] && !split && (bits&3)==2 &&
+               ((bits&8)!=0||patches[(k/W)/tile*nx+(k%W)/tile].Good)) {
                 kind=(bits&4)>0?Kind.High:Kind.Ground;
 
             } else if(Region[k]!=0 && Finite(Bottom[k]) &&
@@ -419,7 +516,7 @@ public sealed partial class Analysis {
             }
             Class[k]=kind;
         }
-        return RoadSurface(near,envelope);
+        return RoadSurface(near,envelope,stepped);
     }
     internal void SetRange(byte[] values) {
         if(values.Length!=Allowed.Length)throw new InvalidDataException("道路范围尺寸不一致。");
