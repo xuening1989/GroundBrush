@@ -45,26 +45,17 @@ internal sealed class SlicePair {
 }
 internal static class Slicer {
     internal static string Folder=>Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"map");
-    internal static string InitialPath(string source) {
-        string name=Path.GetFileNameWithoutExtension(source);
-        string first=Path.Combine(Folder,name+".pgm");
-        if(string.Equals(Path.GetDirectoryName(source),Folder,StringComparison.OrdinalIgnoreCase)&&!Map.Taken(first))return first;
-        // 保留已存在的初版，重复试切不在 map 根目录堆出第二张地图。
-        for(int i=1;;i++){
-            var file=Path.Combine(Folder,"初版",name+(i==1?"":"_"+i)+".pgm");
-            if(!Map.Taken(file))return file;
-        }
-    }
     internal static Inputs SaveInitial(SliceResult result,string source,string path,bool single,bool? indoor=null) {
         string file=Path.GetFullPath(path);
         if(!file.EndsWith(".pgm",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("初版文件名需要 .pgm 后缀。");
         Directory.CreateDirectory(Path.GetDirectoryName(file));
         // 手动选择跟随地图，重新打开时不按路径或文件名猜场景。
-        if(indoor.HasValue)result.Map.Text=SliceSettings.SceneMark+(indoor.Value?"indoor":"outdoor")+"\n"+result.Map.Text;
+        if(indoor.HasValue&&!result.Map.Text.StartsWith(SliceSettings.SceneMark,StringComparison.Ordinal))
+            result.Map.Text=SliceSettings.SceneMark+(indoor.Value?"indoor":"outdoor")+"\n"+result.Map.Text;
         result.Map.Save(file,result.Map.Pixels);
         return new Inputs{Pgm=file,Pcd=source,Yaml=Path.ChangeExtension(file,".yaml"),Single=single};
     }
-    internal static SliceResult Cut(Cloud cloud,SliceSettings p,Action<string> progress=null,CancellationToken cancel=default(CancellationToken)) {
+    internal static SliceResult Cut(Cloud cloud,SliceSettings p,Action<string> progress=null,CancellationToken cancel=default(CancellationToken),bool layered=false) {
         p.Check();
         progress?.Invoke("校正坐标，按高度筛选");
         var pc=SliceSettings.Aligned(cloud,p.Pose);
@@ -128,6 +119,12 @@ internal static class Slicer {
         // 与制图节点的 float 分辨率、double 原点以及向下取整保持一致。
         double step=(float)p.Resolution;
         double width=Math.Ceiling((x1-x0)/step),height=Math.Ceiling((y1-y0)/step);
+        if(layered){
+            // 每层只存自身覆盖范围，但共享世界坐标零点的格线，避免同一位置因裁边落入不同栅格。
+            step=p.Resolution;
+            x0=Math.Floor(x0/step)*step;y0=Math.Floor(y0/step)*step;
+            width=1+Math.Floor((x1-x0)/step);height=1+Math.Floor((y1-y0)/step);
+        }
         if(width<1||height<1||width*height>40000000)
             throw new InvalidDataException($"预计 {width:N0} × {height:N0} 格，超出支持范围。请调整分辨率或检查点云边界。");
         int w0=(int)width,h0=(int)height;

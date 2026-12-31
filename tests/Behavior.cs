@@ -547,6 +547,176 @@ class Behavior {
         Check(!trip.Direct.Clear&&!trip.InBand,"仅凭白格误穿楼梯");
         Console.WriteLine("PASS 高差自适应、大厅、分层平台、台阶禁行、路缘与低障碍");
     }
+    static void DiagonalStairs(){
+        // 只沿对角线有连续剖面。踏步两端都能拟合平台，但不能用白格跨越台阶。
+        var cloud=new Cloud{X=new float[2*220*220],Y=new float[2*220*220],Z=new float[2*220*220]};
+        int n=0;
+        for(int x=0;x<220;x++)for(int y=0;y<220;y++){
+            int along=x+y;
+            if(Math.Abs(x-y)>22&&along>=188&&along<244)continue;
+            float z=.15f*Math.Min(8,Math.Max(0,(along-180)/8));
+            for(int i=0;i<2;i++){
+                cloud.X[n]=(x+.5f)*.08f;cloud.Y[n]=(y+.5f)*.08f;
+                cloud.Z[n++]=z+(i==1&&x==162&&y==162?.12f:i*.002f);
+            }
+        }
+        Array.Resize(ref cloud.X,n);Array.Resize(ref cloud.Y,n);Array.Resize(ref cloud.Z,n);
+        var map=Slicer.Cut(cloud,SliceSettings.Parse(SliceSettings.Template(1)),layered:true).Map;
+        map.Layer=1;map.LayerCount=2;map.Indoor=false;
+        var a=new Analysis(map,Name("斜梯.pcd"),null,null,null,cloud);
+        var e=new Editor(a);e.Auto();
+        int At(int x)=>a.Index((x+.5f)*.08f,(x+.5f)*.08f);
+        Check(map.IsFree(e.Pixels[At(50)])&&map.IsFree(e.Pixels[At(171)]),"斜梯后的实测平台被漏掉");
+        Check(map.IsOccupied(e.Pixels[At(162)])&&map.IsOccupied(e.Pixels[At(110)]),"斜梯平台低障碍或台阶误擦");
+        var trip=new Passage(map,e.Pixels,null,Vehicle.Default).Check(At(50),At(171));
+        Check(!trip.Direct.Clear&&!trip.InBand,"误连通斜梯两端平台");
+        Console.WriteLine("PASS 分层斜梯、平台、低障碍与楼梯禁行");
+    }
+    static void ChooseBatch(Button trigger,string answer,string batch,bool canReplace=true) {
+        using var timer=new Timer{Interval=30};
+        bool seen=false;
+        Exception failure=null;
+        timer.Tick+=(s,e)=>{
+            var window=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text=="重新制图");
+            if(window==null)return;
+            timer.Stop();seen=true;
+            try{
+                var buttons=window.Controls.OfType<Button>();
+                Check(window.Controls.OfType<Label>().Any(l=>l.Text==batch)&&
+                    window.ActiveControl?.Text=="取消"&&buttons.Single(b=>b.Text=="覆盖原有结果").Enabled==canReplace,
+                    "批次名称、默认焦点或覆盖保护错误");
+                buttons.Single(b=>b.Text==answer).PerformClick();
+            }catch(Exception ex){failure=ex;window.Close();}
+        };
+        timer.Start();trigger.PerformClick();
+        var clock=Stopwatch.StartNew();
+        while(!seen&&clock.ElapsedMilliseconds<15000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+        if(failure!=null)throw failure;
+        Check(seen,"重复制图没有提示");
+    }
+    static void Layers() {
+        // 两条交叉道路共享 XY。上层还有整片顶面，不应当成第三条路。
+        var points=new List<string>();
+        for(int y=0;y<300;y++)for(int x=0;x<300;x++){
+            void Add(double h)=>points.Add(FormattableString.Invariant($"{(x+.5)*.08:F4} {(y+.5)*.08:F4} {h:F4}"));
+            if(x>=110&&x<190){
+                Add(-5);Add(-4.998);
+                if(x==126&&y==135)Add(-4.88);
+                if(x==140&&y==170)Add(-3);
+            }
+            if(y>=110&&y<190&&!(x>=54&&x<59&&y>=145&&y<150)){
+                Add(0);Add(.002);Add(3.5);
+                if(x==135&&y==135)Add(.12);
+            }
+        }
+        string path=Path.GetFullPath(Name("交叉_align.pcd"));
+        Text(path,"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS "+points.Count+"\nDATA ascii\n"+string.Join("\n",points));
+        File.Copy(path,Path.ChangeExtension(path,null)+"_loc.pcd");
+        var cloud=Cloud.Load(path);
+        var layers=new GroundLayers(cloud);
+        Check(layers.Count==2,"楼顶误判或桥下地层丢失");
+        var files=layers.Export(cloud,path);
+        for(int i=0;i<2;i++){
+            string mask=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"roi",Path.GetFileNameWithoutExtension(files[i])+".roi.pgm");
+            Check(File.Exists(mask),"未保存与优化图配套的分层范围");
+            var expected=Map.Load(mask,null,Map.Load(files[i]).Text).Pixels;
+            var a=Inputs.Parse(new[]{files[i],path}).Analyze();
+            var m=a.Map;
+            Check(expected.SequenceEqual(a.Allowed)&&expected.SequenceEqual(a.Generated)&&
+                m.Pixels.Select((v,k)=>!m.IsFree(v)||a.Allowed[k]!=0).All(ok=>ok),"重开优化图后道路范围收缩");
+            Check(Math.Abs(m.X/m.Resolution-Math.Round(m.X/m.Resolution))<1e-7&&
+                Math.Abs(m.Y/m.Resolution-Math.Round(m.Y/m.Resolution))<1e-7,"分层格线未对齐");
+            int At(int x,int y)=>a.Index((float)((x+.5)*.08),(float)((y+.5)*.08));
+            bool Occupied(int x,int y)=>m.IsOccupied(m.Pixels[At(x,y)]);
+            Check(m.Layer==i+1&&m.LayerCount==2&&m.Text.Contains(Path.GetFileName(files[i]))&&
+                File.Exists(TerrainMap.PathFor(files[i]))&&File.Exists(a.Range.FileName),"分层导出文件或重开标记");
+            Check(Math.Abs(a.Bottom[At(150,150)]-(i==0?-5:0))<.01&&m.IsFree(m.Pixels[At(150,150)]),"交叉区混入另一层");
+            Check(i==0?Occupied(126,135)&&Occupied(140,170):Occupied(135,135),"本层障碍误擦");
+            if(i==1){
+                byte unknown=m.Pixels[At(56,147)];
+                Check(!m.IsFree(unknown)&&!m.IsOccupied(unknown),"缺测区域误判为空闲");
+            }
+            Check(new Editor(a).Loc==null&&!File.Exists(Path.ChangeExtension(files[i],".pcd")),"整场定位云被误配给单层");
+        }
+        Check(new GroundLayers(layers.Extract(cloud,1)).Count<2,"单层地面和顶面不应再拆分");
+        // 只有局部地板回波的走廊，连续顶板仍不是可单独导出的楼层。
+        var hall=new Cloud{X=new float[11000],Y=new float[11000],Z=new float[11000]};
+        for(int i=0;i<hall.Count;i++){
+            hall.X[i]=i%100*.1f;hall.Y[i]=i/100%80*.1f;hall.Z[i]=i<8000?3:0;
+        }
+        Check(new GroundLayers(hall).Count<2,"地板缺测导致天花板被提升为独立道路");
+        // 露天的第三层横跨中层，最高路面上方没有建筑回波。
+        var decks=new Cloud{X=new float[3*60*12],Y=new float[3*60*12],Z=new float[3*60*12]};
+        for(int i=0;i<decks.Count;i++){
+            int level=i/(60*12);
+            decks.X[i]=(level==1?i%12+24:i/12%60)*.5f;
+            decks.Y[i]=(level==1?i/12%60:i%12+level*22)*.5f;
+            decks.Z[i]=level*6;
+        }
+        Check(new GroundLayers(decks).Count==3,"露天交叉道路的最高层漏分");
+        void Wait(Func<bool> done){
+            var clock=Stopwatch.StartNew();
+            while(!done()&&clock.ElapsedMilliseconds<15000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+            Check(done(),"分层制图窗口未完成");
+        }
+        using(var f=new SliceForm(path,false){Opacity=0,ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-3500,0)}){
+            f.Show();
+            var buttons=f.Controls.OfType<Button>();
+            var choices=f.Controls.OfType<ListBox>().Single();
+            Wait(()=>choices.Visible&&choices.Items.Count==2&&buttons.Any(b=>b.Text=="打开所选层"&&b.Enabled));
+            Check(choices.SelectedIndex==0&&!f.Controls.OfType<ComboBox>().Any(c=>c.Visible),"已有地图预览被制图控件覆盖");
+            choices.SelectedIndex=1;
+            Wait(()=>buttons.Any(b=>b.Text.StartsWith("切换预览")&&b.Text.Contains("L01")&&b.Enabled));
+            Check(Map.Saved(path).Count()==2,"预览时重复生成地图");
+            buttons.Single(b=>b.Text=="重新制图").PerformClick();
+            Wait(()=>buttons.Any(b=>b.Text.Contains("2 层")&&b.Enabled&&b.Visible));
+            var export=buttons.Single(b=>b.Text.Contains("2 层"));
+            string group=Map.Metadata(files[1]).Batch;
+            ChooseBatch(export,"取消",group);
+            Wait(()=>export.Enabled);
+            Check(Map.Saved(path).Length==2&&!choices.Visible,"取消后生成了重复批次");
+            ChooseBatch(export,"另存一份",group);
+            Wait(()=>buttons.Any(b=>b.Text.StartsWith("切换预览")&&b.Text.Contains("L02")&&b.Enabled&&b.Visible));
+            buttons.Single(b=>b.Text.StartsWith("切换预览")).PerformClick();
+            Wait(()=>buttons.Any(b=>b.Text.StartsWith("切换预览")&&b.Text.Contains("L01")&&b.Enabled));
+            buttons.Single(b=>b.Text=="打开所选层").PerformClick();
+            Wait(()=>f.Result!=null);
+            Check(!files.Contains(f.Result.Pgm)&&files.All(File.Exists)&&f.Result.Analyze().Map.Layer==2,
+                "窗口分层选择、重开或重复导出失败");
+        }
+        using(var f=new SliceForm(path,false,true,true,files[1]){Opacity=0,ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-3500,0)}){
+            f.Show();
+            var list=f.Controls.OfType<ListBox>().Single();
+            var buttons=f.Controls.OfType<Button>();
+            Wait(()=>list.Visible&&buttons.Any(b=>b.Text.Contains("L01")&&b.Enabled));
+            Check(list.Items.Count==4&&list.SelectedItem.ToString().EndsWith(Map.Metadata(files[1]).Batch),"返回后未定位原批次和当前层");
+            list.SelectedIndex--;
+            Wait(()=>buttons.Any(b=>b.Text.Contains("L02")&&b.Enabled));
+            buttons.Single(b=>b.Text=="打开所选层").PerformClick();
+            Wait(()=>f.Result!=null);
+            Check(f.Result.SavedMap&&f.Result.Pgm==files[0]&&f.Result.Pcd==path&&f.Result.Analyze().Map.Layer==1&&Map.Saved(path).Count()==4,
+                "返回选层打开了错误批次或重复导出");
+        }
+        Console.WriteLine("PASS 分层识别、交叉区、顶面排除、低障碍、缺测保护、已有地图预览、返回选层与主动重新导出");
+        MapBatch Old()=>MapBatch.Previous(path,2,Map.Metadata(files[1]));
+        var original=Old();
+        Check(original.Output.SequenceEqual(files)&&original.Conflict(path,2)==null,"选中旧批次 L02 时未找回整批");
+        var first=Path.ChangeExtension(original.Initial[0],".yaml");
+        var last=Path.ChangeExtension(files[1],".yaml");
+        File.AppendAllText(first,"# replace test\n");
+        string previous=File.ReadAllText(first);
+        using(File.Open(last,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            Fails(()=>layers.Export(cloud,path,batch:Old()));
+        }
+        Check(File.ReadAllText(first)==previous&&Map.Saved(path).Length==4,"跨层替换中断未恢复原批次");
+        var edited=Inputs.Parse(new[]{files[0],path}).Analyze().Range;
+        edited.Save(true);
+        var replaced=layers.Export(cloud,path,batch:Old());
+        Check(files.SequenceEqual(replaced)&&File.ReadAllText(first)!=previous&&Map.Saved(path).Length==4&&
+            Inputs.Parse(new[]{files[0],path}).Analyze().Range.Automatic,"覆盖未重建原批次或仍沿用手改范围");
+        Check(!Directory.EnumerateDirectories(AppDomain.CurrentDomain.BaseDirectory,".GroundBrush-*").Any(),"批次暂存未清理");
+        Console.WriteLine("PASS 重新制图取消、整批另存、选中批次覆盖、覆盖重建范围及末层文件占用回退");
+    }
     static void Slices() {
         var indoor=SliceSettings.Parse(SliceSettings.Template(0));
         var outdoor=SliceSettings.Parse(SliceSettings.Template(1));
@@ -629,9 +799,47 @@ class Behavior {
             button.PerformClick();Application.DoEvents();
             Check(f.Result!=null&&f.SaveOnly&&!f.Optimize&&f.Result.Pcd==dense&&
                 Map.Load(f.Result.Pgm).Pixels.SequenceEqual(expected.Map.Pixels),"室外自动原云及仅存初版");
-            Check(Slicer.InitialPath(dense)!=f.Result.Pgm,"试切不覆盖原图");
+            Check(MapBatch.Next(dense,0).Initial[0]!=f.Result.Pgm,"试切不覆盖原图");
         }
         Console.WriteLine("PASS 切图窗口加载、切换室外、重新预览和仅存初版");
+        string raw=Path.Combine(Slicer.Folder,"复测_align.pcd");
+        File.Copy(dense,raw);
+        string paired=Path.ChangeExtension(raw,null)+"_loc.pcd";
+        File.Copy(loc,paired);
+        var points=Cloud.Load(raw);
+        var initial=Slicer.Cut(points,outdoor);
+        using var first=MapBatch.Next(raw,0);
+        var saved=first.Generate(initial,raw,points,false,false,null,default);
+        string map=first.Output[0],roi=saved.editor.A.Range.FileName;
+        Check(saved.input.Pgm==Path.ChangeExtension(raw,".pgm")&&File.Exists(roi)&&
+            Inputs.SameCloud(paired,Path.ChangeExtension(map,".pcd"))&&File.Exists(TerrainMap.PathFor(map))&&
+            Map.Load(map).Pixels.SequenceEqual(saved.editor.Pixels)&&!saved.editor.Dirty,"单图初次整套保存失败");
+        saved.editor.A.Range.Save(true);
+        string png=TerrainMap.PathFor(MapBatch.Next(raw,0).Output[0]);
+        Text(png,"already exists");
+        Check(MapBatch.Next(raw,0).Name=="复测_align_3","新批次未避开既有地形图");
+        using(var f=new SliceForm(raw,false){Opacity=0,ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-3500,0)}){
+            f.Show();
+            var buttons=f.Controls.OfType<Button>();
+            void Wait(Func<bool> done){
+                var clock=Stopwatch.StartNew();
+                while(!done()&&clock.ElapsedMilliseconds<15000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+                Check(done(),"单图重制窗口未完成");
+            }
+            Wait(()=>buttons.Any(b=>b.Text=="重新制图"&&b.Enabled));
+            buttons.Single(b=>b.Text=="重新制图").PerformClick();
+            Wait(()=>buttons.Any(b=>b.Text=="一键生成并优化"&&b.Enabled));
+            ChooseBatch(buttons.Single(b=>b.Text=="一键生成并优化"),"覆盖原有结果",first.Name);
+            Wait(()=>f.Result!=null);
+            Check(f.Result.Pgm==saved.input.Pgm&&f.Output==map&&f.Optimized.A.Range.FileName==roi&&
+                Map.Saved(raw).Length==1&&Map.Load(map).Text.Contains("image: '复测_align_ground.pgm'")&&
+                f.Result.Analyze().Range.Automatic&&File.ReadAllText(png)=="already exists","重制未更新整套或影响其他批次");
+        }
+        File.Delete(paired);
+        Check(MapBatch.Previous(raw,0,null).Conflict(raw,0)!=null,"定位云缺失仍允许覆盖旧三件套");
+        // 后续首页测试会直接打开 map 根目录中的唯一一套地图。
+        File.Delete(saved.input.Yaml);File.Delete(saved.input.Pgm);File.Delete(raw);
+        Console.WriteLine("PASS 单图一键优化、定位云、初版与优化图配套覆盖、错批次与缺失定位云保护");
     }
     static void Window(string[] files) {
         using(var f=new MainForm(new string[0])) {
@@ -796,7 +1004,7 @@ class Behavior {
         Directory.CreateDirectory("validation");
         try {
             Application.EnableVisualStyles();
-            Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();Terraces();HtmlPages();ExportBundle();
+            Scene();Indoor();IndoorRamp();P2andBinary();PcdBlocks();Slices();Terraces();DiagonalStairs();Layers();HtmlPages();ExportBundle();
             EdgeEvidence();OutdoorPavement();RepeatedPaving();PassageTests.Synthetic();
             File.Move(Name("斜坡.roi.pgm"),Name("范围.roi.pgm"));
             Window(new[]{Path.GetFullPath(Name("斜坡.pgm")),Path.GetFullPath(Name("斜坡.pcd"))});

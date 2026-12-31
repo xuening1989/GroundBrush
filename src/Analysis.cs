@@ -36,9 +36,17 @@ public sealed partial class Analysis {
     internal Analysis(Map map,string path,string detail,Action<string> progress,byte[] allowed,Cloud prepared) {
         Allowed=new byte[map.W*map.H];
         Map=map; Source=path; Detail=detail;
-        cs=Math.Cos(map.Yaw); sn=Math.Sin(map.Yaw); step=(float)map.Resolution;
+        cs=Math.Cos(map.Yaw); sn=Math.Sin(map.Yaw); step=map.Layer>0?map.Resolution:(float)map.Resolution;
         progress?.Invoke("读取三维点云");
-        var pc=SliceSettings.Aligned(Cloud.Load(path,false,prepared),map.SensorPose);
+        Cloud pc;
+        if(map.Layer==0)pc=SliceSettings.Aligned(Cloud.Load(path,false,prepared),map.SensorPose);
+        else if(prepared!=null)pc=prepared;
+        else {
+            var full=Cloud.Load(path);
+            var layers=new GroundLayers(full);
+            if(layers.Count!=map.LayerCount)throw new InvalidDataException("点云地层与地图不符，请选择原始制图点云。");
+            pc=layers.Extract(full,map.Layer-1);
+        }
         OriginalCount=pc.Count;
         int n=W*H;
         Bottom=new float[n]; Top=new float[n]; Floor=new float[n];
@@ -292,6 +300,7 @@ public sealed partial class Analysis {
     // 台阶仅证明两端有独立平台，不能作为车辆连通关系。
     HashSet<int> StairPlatforms(int main,byte[] bits) {
         var links=new Dictionary<(int a,int b),int>();
+        var supported=new HashSet<(int a,int b)>();
         int margin=Math.Max(1,(int)Math.Round(.40/R)),limit=(int)Math.Ceiling(5/R);
         void Scan(int start,int length,int stride) {
             int last=-1;
@@ -324,13 +333,27 @@ public sealed partial class Analysis {
         }
         for(int y=0;y<H;y++)Scan(y*W,W,1);
         for(int x=0;x<W;x++)Scan(x,H,W);
+        void Collect(double spacing) {
+            foreach(var link in links)if(link.Value*spacing>=.30)supported.Add(link.Key);
+            links.Clear();
+        }
+        Collect(R);
+        // 融合坐标会旋转梯段。沿两条对角线独立复核，按实际采样距离和垂直线距计量。
+        // 只确认两侧平台，踏步、临边与通行检查仍由原有规则处理。
+        if(Map.Layer>0&&W>1&&H>1){
+            double step=R*Math.Sqrt(2);
+            margin=Math.Max(1,(int)Math.Round(.40/step));limit=(int)Math.Floor(5/step);
+            for(int dx=-1;dx<=1;dx+=2){
+                for(int x=0;x<W;x++)Scan(x,Math.Min(H,dx>0?W-x:x+1),W+dx);
+                for(int y=1;y<H;y++)Scan(y*W+(dx>0?0:W-1),Math.Min(H-y,W),W+dx);
+                Collect(R/Math.Sqrt(2));
+            }
+        }
         var platforms=new HashSet<int>{main};
         int before;
         do {
             before=platforms.Count;
-            foreach(var link in links) {
-                if(link.Value*R<.30)continue;
-                var (a,b)=link.Key;
+            foreach(var (a,b) in supported) {
                 if(platforms.Contains(a))platforms.Add(b);
                 if(platforms.Contains(b))platforms.Add(a);
             }

@@ -85,33 +85,46 @@ public sealed class MainForm : Form {
             return d.ShowDialog(this)==DialogResult.OK?d.FileName:null;
     }
     async void NewMap() {
-        if(busy||!Discard())return;
+        if(busy)return;
         try{await BuildMap(Directory.Exists(mapFolder)?SlicePair.FromFolder(mapFolder):null,single);}
         catch(Exception e){Error(e);}
     }
-    async Task BuildMap(string source,bool only) {
+    async void SavedMaps() {
+        if(busy)return;
+        try{await BuildMap(Ed!=null&&A.Map.Layer>0?Files.Pcd:null,single,true);}
+        catch(Exception e){Error(e);}
+    }
+    async Task BuildMap(string source,bool only,bool saved=false) {
         Inputs input;
-        bool optimize,withHtml;
-        using(var dialog=new SliceForm(source,only,htmlProgress==null)) {
+        Editor optimized;
+        string output;
+        bool withHtml;
+        using(var dialog=new SliceForm(source,only,htmlProgress==null,saved,saved?Files?.Pgm:null)) {
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-            input=dialog.Result;optimize=dialog.Optimize;withHtml=dialog.WithHtml;
+            input=dialog.Result;optimized=dialog.Optimized;output=dialog.Output;withHtml=dialog.WithHtml;
             if(dialog.SaveOnly){status="已保存初版 PGM + YAML  ·  "+input.Pgm;Invalidate();return;}
         }
-        await OpenInitial(input,optimize,withHtml);
-    }
-    internal async Task OpenInitial(Inputs input,bool optimize,bool withHtml=false){
-        string path;
-        try{
+        if(input.SavedMap){
+            if(string.Equals(input.Pgm,Files?.Pgm,StringComparison.OrdinalIgnoreCase))return;
+            if(input.Pcd==null)input.Pcd=Choose("选择这张地图的原始制图点云","PCD|*.pcd");
+            if(input.Pcd==null||!Discard())return;
             await LoadInput(input);
-            if(IsDisposed)return;
-            if(!optimize){status="已存初版  ·  "+input.Pgm+"　请检查道路范围。";Invalidate();return;}
-            path=A.Map.NextOutput();
-            int n=Ed.Auto();
-            dirtyBitmap=true;View=0;
-            ExportMap(path,n==0?"与初版一致。":$"自动清理 {Ed.Changed:N0} 格。");
-            Invalidate();
-        }catch(Exception e){throw new IOException("初版已保存至 "+input.Pgm+"。后续操作未完成。"+e.Message,e);}
-        if(withHtml)await GenerateHtml(input.Pcd,path,A.Points);
+            return;
+        }
+        if(!Discard())return;
+        await LoadInput(input,optimized);
+        if(IsDisposed)return;
+        if(optimized==null)status="已存初版  ·  "+input.Pgm+"　请检查道路范围。";
+        else ShowSaved(output,Ed.Changed==0?"与初版一致。":$"自动清理 {Ed.Changed:N0} 格。");
+        Invalidate();
+        if(withHtml)await GenerateHtml(input.Pcd,output,A.Points);
+    }
+    // 覆盖同一批后，即使选层窗口直接关闭，也不能用旧编辑器继续保存。
+    internal void BatchSaved(MapBatch batch){
+        if(!batch.Replace||!batch.Includes(Files?.Pgm))return;
+        images?.Dispose();images=null;ResetOrbit();ClearScan();
+        Ed=null;Files=null;Mode=Tool.Pan;status="地图已更新。可从「已生成地图」打开新结果。";
+        Invalidate();
     }
     async void PickHtml() {
         using(var d=new OpenFileDialog {Title="选择融合真彩原始点云，单独生成 HTML",RestoreDirectory=true,
@@ -134,7 +147,7 @@ public sealed class MainForm : Form {
         }finally{htmlProgress=null;Invalidate();}
     }
     internal async void OpenFiles(string[] names) {
-        if(busy || names==null || !Discard())return;
+        if(busy || names==null)return;
         try {
             var p=Inputs.Parse(names);
             if(names.Length==1 && p.Scope!=null && Files!=null) {
@@ -161,7 +174,7 @@ public sealed class MainForm : Form {
                 else return;
             }
             if(p.Detail==null)p.Single|=single;
-            await LoadInput(p);
+            if(Discard())await LoadInput(p);
         } catch(Exception e){Error(e);}
     }
     string ManualMetadata() {
@@ -182,20 +195,21 @@ public sealed class MainForm : Form {
             return FormattableString.Invariant($"mode: trinary\nresolution: {z[0]:R}\norigin: [{z[1]:R}, {z[2]:R}, {z[3]:R}]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n");
         }
     }
-    internal async Task LoadInput(Inputs p) {
+    internal async Task LoadInput(Inputs p,Editor prepared=null) {
         busy=true;status="正在读取地图…";Invalidate();
         try {
             IProgress<string> progress=new Progress<string>(text=>{if(!IsDisposed&&busy){status=text+"…";Invalidate();}});
             var result=await Task.Run(()=>{
-                var editor=new Editor(p.Analyze(progress.Report));
+                var editor=prepared??new Editor(p.Analyze(progress.Report));
                 return (editor,new Renderer(editor));
             });
             if(IsDisposed){result.Item2.Dispose();return;}
             images?.Dispose(); Ed=result.Item1; images=result.Item2;Files=p;
-            ResetCamera(); ClearScan();Mode=Tool.Pan;View=3;cloudView=CloudView.Top;forceWarned=false;dirtyBitmap=true;
+            ResetCamera(); ClearScan();Mode=Tool.Pan;View=p.SavedMap||prepared!=null?0:3;cloudView=CloudView.Top;forceWarned=false;dirtyBitmap=true;
             status=A.Indoor?$"室内 · 可自动清理 {A.AutoCount:N0} 格。分类图橙色需复核，手动编辑不受范围限制。":
                 $"共 {A.AutoCount:N0} 个候选格，含 {A.HighCount:N0} 个高处投影。"+
                 A.Range.Origin+" · "+Path.GetFileName(A.Range.FileName)+"　请核对浅绿色范围，必要时补选或排除，再清地面。";
+            if(p.SavedMap)status=A.Map.Layer>0?$"已打开 L{A.Map.Layer:D2}。点「返回选层」查看其他层。":"已打开已有地图。可直接检查通行或编辑。";
         } finally {busy=false;Invalidate();}
     }
     void RoadView(bool on) {
@@ -215,8 +229,7 @@ public sealed class MainForm : Form {
         RoadView(true);
         status=n>0?"已恢复本次自动识别范围，可撤销。点击保存范围后才会替换上次手改结果。":"已是本次自动识别范围。";
     }
-    void ExportMap(string path,string prefix="") {
-        Ed.Save(path,images.Terrain);
+    void ShowSaved(string path,string prefix="") {
         string result=Ed.Loc==null?"未匹配到 _loc.pcd，仅保存 PGM + YAML":
             A.Map.SensorPose!=null?"已保存三件套。切图有位姿变换，使用前核对定位坐标系":"已保存 PGM + YAML + 定位 PCD";
         status=prefix+result+"  ·  地形图已存入 terrain  ·  "+path;
@@ -233,7 +246,8 @@ public sealed class MainForm : Form {
                     path=Path.ChangeExtension(picker.FileName,".pgm");
                 }
             }
-            ExportMap(path);
+            Ed.Save(path,images.Terrain);
+            ShowSaved(path);
             Invalidate();
         }catch(Exception e){Error(e);}
     }
@@ -493,7 +507,7 @@ public sealed class MainForm : Form {
         if(!open){
             Btn(g,htmlProgress==null?"生成三维展示":"生成 HTML 中",U-251,13,125,PickHtml,false,htmlProgress==null,2,34);
             Btn(g,"操作说明",U-116,13,96,()=>MessageBox.Show(this,
-                "新点云选「PCD 制图」，核对室内外场景后点「一键生成并优化」。软件会自动保存到 output。\n\n已有地图选「打开文件」，载入 PGM 和配套点云。核对道路后自动清理，必要时框选残点，确认通行后保存。\n\n「生成三维展示」可单独导出真彩点云 HTML。","开始使用"),false,true,2,34);
+                "新点云选「PCD 制图」，核对后点「一键生成并优化」。已有结果可先预览，点「重新制图」再设置新参数。\n\n「查看已生成地图」可直接查看 output 中的地图。分层图进入编辑后，点「返回选层」即可查看其他层。\n\n「生成三维展示」可单独导出真彩点云 HTML。","开始使用"),false,true,2,34);
             return;
         }
         int fileStart=compact?214:320;
@@ -512,6 +526,7 @@ public sealed class MainForm : Form {
             Btn(g,text,x,y,width,f,active,ok,style,34);x+=width+8;
         }
         bool selecting=Mode==Tool.ResidualBox;
+        Command(A.Map.Layer>0?"返回选层":"已生成地图",96,SavedMaps,true,0,A.Map.Layer>0);
         Command(A.Indoor?"室内自动清理":"自动清地面",112,()=>Automatic(),true,Ed.Changed==0?1:0);
         Command("框选残点",94,()=>SetMode(Tool.ResidualBox),true,0,selecting);
         Command("通行检查",94,CheckPassage);
@@ -584,12 +599,13 @@ public sealed class MainForm : Form {
             int a=x+i*446;
             Round(g,Color.White,new RectangleF(a,y+96,426,220),12,Line);
             LabelAt(g,i==0?"从点云生成地图":"编辑已有地图",a+24,y+118,380,35,19,Ink,true);
-            LabelAt(g,i==0?"选择 PCD，核对室内外场景。":"打开 PGM，按提示匹配点云和 YAML。",a+24,y+163,380,26,14,Muted);
-            LabelAt(g,i==0?"点「一键生成并优化」，结果保存在 output。":"检查路面，框选残点后可整批清理。",a+24,y+191,380,26,14,Muted);
+            LabelAt(g,i==0?"选择 PCD，核对室内外场景。":"预览和切换已有地图，无需重新生成。",a+24,y+163,380,26,14,Muted);
+            LabelAt(g,i==0?"点「一键生成并优化」，结果保存在 output。":"其他位置的 PGM 可用「打开文件」。",a+24,y+191,380,26,14,Muted);
         }
         Btn(g,"PCD 制图",x+24,y+248,154,NewMap,false,true,1,42);
-        Btn(g,"打开文件",x+470,y+248,142,Browse,false,true,0,42);
-        if(hasMapFolder)Btn(g,"打开 map 中的地图",x+622,y+248,178,()=>OpenFiles(new[]{mapFolder}),false,true,0,42);
+        Btn(g,"查看已生成地图",x+470,y+248,154,SavedMaps,false,true,1,42);
+        Btn(g,"打开文件",x+634,y+248,114,Browse,false,true,0,42);
+        if(hasMapFolder)Btn(g,"打开 map 中的地图",x+470,y+337,178,()=>OpenFiles(new[]{mapFolder}),false,true,0,34);
         Btn(g,single?"仅用所选制图 PCD":"✓  自动匹配同源密集点云",x,y+337,224,()=>single=!single,!single,true,0,34);
     }
     void PanelHead(Graphics g,Rectangle r,bool left) {

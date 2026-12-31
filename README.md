@@ -16,7 +16,7 @@ Extract the ZIP to a writable folder on Windows x64 and run **GroundBrush.exe**.
 
 1. Put the original cloud `park_align.pcd` into `map/`. If you have a matching localization cloud, place `park_align_loc.pcd` beside it. Both clouds must use the same coordinate frame.
 2. Click **PCD 制图** (Create map). Select the original PCD, check the scene, resolution and height range, and preview the grid.
-3. Click **一键生成并优化** (Create and optimize). This saves the map in **output**. For an interactive 3D page, check **同步生成三维展示 HTML** first.
+3. Click **一键生成并优化** (Create and optimize) to save a single map in **output**. For stacked roads, use [layer export](#layer-export). For an interactive 3D page, check **同步生成三维展示 HTML** before single-map export.
 4. Compare the grid with the cloud. To review scattered black cells on a road you know is clear, choose **框选残点** and drag a rectangle. Check the orange outlines before clicking **清理选中**. Press **Esc** to cancel the preview.
 5. Check the route with **通行检查**. Save again at the top right only if you edited the map. Use the complete set of files from the same save.
 
@@ -36,7 +36,7 @@ For the example above, `output/` contains `park_align_ground.pgm`, `park_align_g
 
 Each optimized or edited map also produces `terrain/park_align_ground.png` beside the application. Click **地形** (Terrain) above the left pane to inspect it. Blue through yellow shows lower to higher surfaces within the scan. Orange highlights local height changes. Gray indicates sparse or irregular returns, and pale gray indicates missing returns. The PNG shows the measured terrain independently of brush edits. Use the paired PGM and YAML for navigation. Initial-only saves skip the PNG.
 
-- **保存地图三件套** saves all three files. **另存为…** lets you choose a new location or base name. Repeated default saves add the same suffix to the whole set. Explicit names and batch jobs refuse overwrites.
+- **保存地图三件套** saves all three files. **另存为…** lets you choose a new location or base name. Repeated saves in the editor add the same suffix to the whole set. Explicit names must be unused. To update an existing batch, [rebuild it from the original cloud](#rebuild-a-map).
 - Keep the PGM and YAML together. The initial grid origin is derived from the filtered points. Always use the metadata from the same cut. A slicing transform does not change the copied localization cloud.
 - To continue manual editing, reopen the last exported PGM. The app can recover the source cloud using the recorded filename and the matching localization cloud in `map/` or one of its immediate subfolders.
 - To work from an existing grid, open its PGM and YAML with the PCD used to produce it. For example, use `park_loc.pgm`, `park_loc.yaml`, `park_loc.pcd` and the original `park.pcd`. Use **地图信息** to check the selected files.
@@ -56,7 +56,37 @@ Cleanup checks returns relative to the local surface. Repeated steps can identif
 
 Z is measured after the configured inverse pose transform. Distances use metres and rotations use radians. The automatic indoor preset may adjust for a floor offset when it detects both floor and ceiling. Check the preview on ramps, tall workshops and multi-level scans. Folder selection prefers an original cloud over its matching `_loc` and skips `_crop*` and `_loc2`. Select a file explicitly if the folder contains more than one site.
 
-Open **更多参数与保存方式** for slicing parameters, YAML import and export, and additional save options. Choose **仅存初版** to save just the first PGM and YAML, or **生成并编辑** to inspect the initial map before cleanup. Collapsing the settings preserves edits. A new cut never overwrites an existing map.
+Open **更多参数与保存方式** for slicing parameters, YAML import and export, and additional save options. Choose **仅存初版** to save just the first PGM and YAML, or **生成并编辑** to inspect the initial map before cleanup. Both actions save a new initial map and leave existing batches intact. Collapsing the settings preserves edits.
+
+### Browse saved maps
+
+Click **查看已生成地图** on the home screen to preview the PGM and YAML pairs in `output/`. Recent batches appear first, with levels in ascending order. Select any entry to pan or zoom. Previewing does not load a point cloud or write files.
+
+Click **打开所选层** or **打开编辑** to edit or check a route. Select the original mapping PCD if prompted. **返回选层** takes you back to the current layer in the list. Closing the preview or selecting the same map preserves edits and undo history. If you have unsaved edits, you can cancel a switch to another map and save first.
+
+### Rebuild a map
+
+Select the same cloud in **PCD 制图**, select a batch in the list, then click **重新制图**. Check the preview and click **一键生成并优化** or **分层导出**. If a matching batch exists, the dialog shows its name and the proposed copy name.
+
+- **覆盖原有结果** (Replace) keeps the batch name and updates the initial maps, optimized maps and YAML in `output/`, road masks in `roi/` and terrain images in `terrain/`. Single maps also refresh the matching localization cloud copy when available. Replacing a layered batch updates every level, even when you selected L02. **This replaces manual edits to maps and masks in that batch.**
+- **另存一份** (Save a copy) keeps the original batch and uses one available number for all files, such as `park_align_2_L01_ground.pgm` and `park_align_2_L02_ground.pgm`.
+- **取消** (Cancel, the default) returns to the preview without writing files.
+
+Save any pending edits first. If the level count, files or source cannot be matched, save a copy. The app prepares all results before replacing files and attempts to restore the old batch if a replacement fails. The input PCD stays intact. Command-line `--layers` still creates a new batch.
+
+### Layer export
+
+Open **PCD 制图** and select the original cloud. If saved maps match, the app previews them first. Click **重新制图** to rebuild. Keep **自动推荐**, leave HTML unchecked and close the advanced controls. If the preview identifies multiple surfaces, click **检测到 … 层 · 分层导出**. You can also request a check with **识别并分层导出**. Use the list or **切换预览** to compare levels and **打开所选层** to edit one or check a route.
+
+Layer export checks horizontal, vertical and diagonal profiles across stair flights. The landings can appear separately while the steps remain blocked. Upgrading the app leaves existing maps unchanged.
+
+The program groups continuous surface patches by elevation, follows the measured local ground and processes each group separately using the outdoor template with automatic height bounds. Keep the template pose at zero and height inversion off. Layers share the source coordinate frame and grid lines. Each has its own bounds and YAML origin. Use each PGM with its own YAML. Layer export keeps unobserved space and areas outside the detected road mask unknown where the grid would otherwise be free.
+
+Levels are numbered from low to high. For example, `output/park_align_L01_ground.pgm` and `.yaml` form one pair. Keep `roi/park_align_L01_ground.roi.pgm` to reuse the road area identified before cleanup. Regenerating it from a cleaned grid may narrow the area. Initial maps go in `map/初版/` and terrain images in `terrain/`. Provide a separately verified localization cloud for each level. Layer export does not attach an entire site's localization cloud to individual levels.
+
+Small or fully overlapping decks, ceilings, disconnected surfaces and ramps with similar height ranges may be ambiguous. If fewer than two distinct groups are found, layer export stops. Review each level in 3D and check stairs, edges and overhead clearance before use. Cross-level routing and map switching are outside the static passage check.
+
+For unattended export, run `GroundBrush.exe --layers "map\park_align.pcd"` from the application directory. A folder containing one cloud group is also accepted.
 
 ## Standalone 3D viewer
 

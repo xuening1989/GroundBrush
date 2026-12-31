@@ -8,14 +8,28 @@ using System.Reflection;
 using System.Globalization;
 [assembly: AssemblyTitle("GroundBrush 地面涂抹")]
 [assembly: AssemblyProduct("GroundBrush")]
-[assembly: AssemblyVersion("3.5.11.0")]
+[assembly: AssemblyVersion("3.5.14.0")]
 [assembly: InternalsVisibleTo("GroundBrush.Tests")]
 
 namespace GroundBrush {
 public sealed class Inputs {
     public string Pgm, Pcd, Yaml, Detail, Custom, Scope;
     public bool Single;
+    internal bool SavedMap;
     internal Cloud Prepared;
+    internal static Inputs FromSaved(Map map,string source,bool single) {
+        // 分层图不绑定整场的定位云。只在 map 下找到唯一匹配的制图原云时自动选取。
+        if(source==null&&map.Layer>0&&Directory.Exists(Slicer.Folder)){
+            var paths=new[]{Slicer.Folder}.Concat(Directory.EnumerateDirectories(Slicer.Folder))
+                .SelectMany(dir=>Directory.EnumerateFiles(dir,"*.pcd")).Where(map.MatchesSource).Take(2).ToArray();
+            if(paths.Length==1)source=paths[0];
+        }
+        var input=source==null&&map.Layer==0?Parse(new[]{map.FileName}):
+            new Inputs{Pgm=map.FileName,Yaml=map.Yaml,Pcd=source};
+        input.SavedMap=true;
+        input.Single=single||map.Layer>0;
+        return input;
+    }
     public static Inputs Parse(string[] files) {
         var p=new Inputs{Single=files.Contains("--single")};
         if(p.Single)files=files.Where(s=>s!="--single").ToArray();
@@ -128,15 +142,18 @@ public sealed class Inputs {
         }
         return null;
     }
-    public Analysis Analyze(Action<string> report=null) {
+    public Analysis Analyze(Action<string> report=null)=>Analyze(report,null);
+    internal Analysis Analyze(Action<string> report,MapBatch batch) {
         if(Pcd==null||Pgm==null)throw new InvalidDataException("需要同时提供 PGM 和 PCD。");
-        var map=Map.Load(Pgm,Yaml,Custom);
-        if(Detail==null&&!Single)Detail=FindDetail();
+        var map=batch==null?Map.Load(Pgm,Yaml,Custom):Map.Load(batch.Stage(Pgm));
+        if(batch!=null){map.FileName=Pgm;map.Yaml=Yaml;}
+        if(map.Layer>0)Detail=null;
+        else if(Detail==null&&!Single)Detail=FindDetail();
         var prepared=Prepared;
         Prepared=null;
         var result=new Analysis(map,Pcd,Detail,report,null,prepared);
-        report?.Invoke("核对并保存道路范围");
-        result.Range=RoadFile.Open(result,Scope);
+        report?.Invoke(SavedMap?"核对已有道路范围":"核对并保存道路范围");
+        result.Range=batch==null?RoadFile.Open(result,Scope,!SavedMap):RoadFile.SaveNew(result,batch);
         return result;
     }
 }
@@ -144,12 +161,19 @@ static class Program {
     internal static readonly string VersionText=typeof(Program).Assembly.GetName().Version.ToString(3);
     [STAThread] static int Main(string[] args) {
         CultureInfo.DefaultThreadCurrentCulture=CultureInfo.InvariantCulture;
-        if(args.Length>=1 && (args[0]=="--auto"||args[0]=="--slice"||args[0]=="--html")) {
+        if(args.Length>=1 && (args[0]=="--auto"||args[0]=="--slice"||args[0]=="--html"||args[0]=="--layers")) {
             string output=args.Length>1?args[1]:null;
             try {
                 if(args[0]=="--html") {
                     if(args.Length!=2)throw new InvalidDataException("用法：--html 原始点云.pcd");
                     HtmlExport.Save(args[1]);return 0;
+                }
+                if(args[0]=="--layers"){
+                    if(args.Length!=2)throw new InvalidDataException("用法：--layers 原始点云.pcd 或点云目录");
+                    string source=SlicePair.Open(args[1]).Preferred;
+                    var pc=Cloud.Load(source);
+                    new GroundLayers(pc).Export(pc,source);
+                    return 0;
                 }
                 if(args[0]=="--slice")return SliceCommand.Run(args);
                 if(args.Length<3)throw new InvalidDataException("用法：--auto 输出.pgm 主点云.pcd 输入.pgm [地图.yaml] [密集点云.pcd] [可选范围.roi.pgm] [--single] [--no-high 或 --only-high]");

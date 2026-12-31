@@ -45,7 +45,7 @@ public sealed class Editor {
     int token,serial;
     public Editor(Analysis a) {
         A=a; Pixels=(byte[])a.Map.Pixels.Clone();
-        Loc=SlicePair.Open(a.Source).Loc;
+        Loc=a.Map.Layer==0?SlicePair.Open(a.Source).Loc:null;
         visited=new int[Pixels.Length];savedRoads=(byte[])a.Allowed.Clone();
     }
     internal bool OverrideAt(int k)=>!A.InEditArea(k)||!A.Candidate(k);
@@ -268,10 +268,13 @@ public sealed class Editor {
     public void Save(string path) {
         using(var terrain=TerrainMap.Render(A))Save(path,terrain);
     }
-    internal void Save(string path,Bitmap terrain) {
+    internal void SaveBatch(MapBatch batch,int index) {
+        using(var terrain=TerrainMap.Render(A))Save(batch.Stage(batch.Output[index]),terrain,batch.Folder);
+    }
+    internal void Save(string path,Bitmap terrain,string terrainFolder=null) {
         Commit();
         if(ScopeDirty)SaveRoad();
-        A.Map.Save(path,Pixels,A.Source,Loc,terrain);
+        A.Map.Save(path,Pixels,A.Source,Loc,terrain,terrainFolder);
         SavedRevision=Revision;
     }
 }

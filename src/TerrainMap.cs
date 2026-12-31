@@ -5,8 +5,8 @@ using System.IO;
 namespace GroundBrush {
 // 只读实测高度。颜色和高差线索不参与占用判断，也不填补无回波格。
 internal static class TerrainMap {
-    internal static string PathFor(string pgm)=>Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-        "terrain",Path.GetFileNameWithoutExtension(pgm)+".png");
+    internal static string PathFor(string pgm,string folder=null)=>Path.Combine(
+        folder??Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"terrain"),Path.GetFileNameWithoutExtension(pgm)+".png");
 
     static readonly int[] palette={0x7da6d3,0x81c9da,0x8ad5c9,0xc3deb5,0xf5dfa8};
     static int Shade(double t,double light) {

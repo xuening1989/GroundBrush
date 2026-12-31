@@ -15,6 +15,8 @@ public class Map {
     public bool Negate;
     internal double[] SensorPose;
     internal bool? Indoor;
+    internal int Layer,LayerCount;
+    internal string SourceName;
     public byte Blank => Negate ? (byte)1 : (byte)254;
     public double Probability(byte g) => (Negate ? g : 255 - g) / 255.0;
     public bool IsOccupied(byte g) => Probability(g) > Occ;
@@ -46,14 +48,20 @@ public class Map {
         if (pos == start) throw new InvalidDataException("PGM 数据不足");
         return Encoding.ASCII.GetString(data, start, pos - start);
     }
-    public static Map Load(string file, string yaml = null, string meta = null) {
+    internal static Map Metadata(string file, string yaml = null, string meta = null) {
         var a = new Map { FileName = Path.GetFullPath(file), Yaml = yaml ?? Sibling(file, ".yaml") };
         if (meta == null && a.Yaml == null) throw new InvalidDataException("未找到同名 YAML。请同时选择对应 YAML 或输入地图参数。");
         a.Text = (meta ?? File.ReadAllText(a.Yaml, new UTF8Encoding(false,true))).Replace("\r\n","\n");
         var fields = new Dictionary<string,string>();
         foreach (string line in a.Text.Split('\n')) {
+            if(line.StartsWith(SourceMark,StringComparison.Ordinal))a.SourceName=line.Substring(SourceMark.Length);
             if(line==SliceSettings.SceneMark+"indoor")a.Indoor=true;
             if(line==SliceSettings.SceneMark+"outdoor")a.Indoor=false;
+            if(line.StartsWith(GroundLayers.Mark,StringComparison.Ordinal)){
+                var id=line.Substring(GroundLayers.Mark.Length).Split('/');
+                if(id.Length!=2||!int.TryParse(id[0],out a.Layer)||!int.TryParse(id[1],out a.LayerCount)||
+                   a.Layer<=0||a.Layer>a.LayerCount||a.LayerCount<2)throw new InvalidDataException("分层地图标记无效。");
+            }
             if(line.StartsWith(SliceSettings.TransformMark,StringComparison.Ordinal))
                 a.SensorPose=SliceSettings.Vector(line.Substring(SliceSettings.TransformMark.Length));
             int k = line.IndexOf(':');
@@ -75,6 +83,10 @@ public class Map {
         if (!new[]{"0","1","true","false"}.Contains(neg)) throw new InvalidDataException("无效的 negate");
         a.Negate=neg=="1" || neg=="true";
         if (!a.IsFree(a.Blank)) throw new InvalidDataException("当前 free_thresh 不支持常规空闲灰度。");
+        return a;
+    }
+    public static Map Load(string file, string yaml = null, string meta = null) {
+        var a=Metadata(file,yaml,meta);
         var bytes = File.ReadAllBytes(file);
         int p=0;
         string type=Token(bytes,ref p);
@@ -96,11 +108,44 @@ public class Map {
     }
     internal static string OutputFolder => Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"output");
     internal const string SourceMark="# GroundBrush map_source ";
+    // 旧分层图只带层号。完整匹配批次和层号，避免把相似场地名当作同一份原云。
+    internal bool MatchesSource(string source) {
+        if(SourceName!=null)return string.Equals(SourceName,Path.GetFileName(source),StringComparison.OrdinalIgnoreCase);
+        string stem=Regex.Escape(Path.GetFileNameWithoutExtension(source));
+        string level=Layer>0?$"_L{Layer:D2}":"";
+        return Regex.IsMatch(Path.GetFileNameWithoutExtension(FileName),
+            "^"+stem+@"(?:_\d+)?"+level+@"(?:_ground(?:_\d+)?)+$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    }
+    internal string Batch {
+        get {
+            string name=Path.GetFileNameWithoutExtension(FileName),suffix=$"_L{Layer:D2}_ground";
+            return Layer>0&&name.EndsWith(suffix,StringComparison.OrdinalIgnoreCase)?name.Substring(0,name.Length-suffix.Length):name;
+        }
+    }
+    internal static Map[] Saved(string source,string current=null) {
+        var folders=new[]{OutputFolder,current==null?null:Path.GetDirectoryName(current)}.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+        var saved=new List<Map>();
+        foreach(string folder in folders)foreach(string file in Directory.EnumerateFiles(folder,"*.pgm")){
+            if(file.EndsWith(".roi.pgm",StringComparison.OrdinalIgnoreCase))continue;
+            string yaml=Sibling(file,".yaml");
+            if(yaml==null)continue;
+            Map m;
+            try{m=Metadata(file,yaml);}
+            catch(Exception e)when(e is InvalidDataException||e is IOException||e is UnauthorizedAccessException||
+                                   e is FormatException||e is DecoderFallbackException){continue;}
+            if(source==null||string.Equals(file,current,StringComparison.OrdinalIgnoreCase)||m.MatchesSource(source))
+                saved.Add(m);
+        }
+        // 修改时间只用于显示顺序。每一批从低到高，返回时按当前路径选中。
+        return saved.GroupBy(m=>Path.Combine(Path.GetDirectoryName(m.FileName),m.Batch),StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(batch=>batch.Max(m=>File.GetLastWriteTimeUtc(m.FileName)))
+            .SelectMany(batch=>batch.OrderBy(m=>m.Layer)).ToArray();
+    }
     // 初版允许与制图 PCD 同名。导出时即使没有定位云，也不能和旧 PCD 凑成一套。
-    internal static bool Taken(string pgm,bool export=false) {
+    internal static bool Taken(string pgm,bool export=false,string terrainFolder=null) {
         bool Exists(string path)=>File.Exists(path)||Directory.Exists(path);
         return Exists(pgm)||Exists(Path.ChangeExtension(pgm,".yaml"))||Exists(Path.ChangeExtension(pgm,".yml"))
-            ||(export&&(Exists(Path.ChangeExtension(pgm,".pcd"))||Exists(TerrainMap.PathFor(pgm))));
+            ||(export&&(Exists(Path.ChangeExtension(pgm,".pcd"))||Exists(TerrainMap.PathFor(pgm,terrainFolder))));
     }
     internal string NextOutput() {
         string name=Path.GetFileNameWithoutExtension(FileName)+"_ground";
@@ -109,14 +154,14 @@ public class Map {
             if(!Taken(path,true))return path;
         }
     }
-    public void Save(string path,byte[] pixels,string source=null,string loc=null,System.Drawing.Bitmap terrain=null) {
+    public void Save(string path,byte[] pixels,string source=null,string loc=null,System.Drawing.Bitmap terrain=null,string terrainFolder=null) {
         string pgm=Path.ChangeExtension(Path.GetFullPath(path),".pgm"), yaml=Path.ChangeExtension(pgm,".yaml");
         string pcd=Path.ChangeExtension(pgm,".pcd");
         if (pgm.EndsWith(".roi.pgm",StringComparison.OrdinalIgnoreCase))
             throw new IOException(".roi.pgm 是道路范围文件，请选择普通的 .pgm 文件名。");
         if(string.Equals(Path.GetDirectoryName(pgm),OutputFolder,StringComparison.OrdinalIgnoreCase))
             Directory.CreateDirectory(OutputFolder);
-        if(Taken(pgm,source!=null))
+        if(Taken(pgm,source!=null,terrainFolder))
             throw new IOException("同名地图或定位点云已存在。请另选新名称，原文件不会被覆盖。");
         if (pixels.Length!=Pixels.Length) throw new InvalidDataException("地图尺寸已改变。");
         string link="image: '"+Path.GetFileName(pgm).Replace("'","''")+"'";
@@ -124,9 +169,9 @@ public class Map {
         string text=re.IsMatch(Text)?re.Replace(Text,m=>link):link+"\n"+Text;
         // 只记录制图文件名，不带本机路径。重开优化图时不能把同名定位云误当原云。
         text=Regex.Replace(text,"(?m)^"+Regex.Escape(SourceMark)+@"[^\n]*\n?","");
-        if(loc!=null)text=SourceMark+Path.GetFileName(source)+"\n"+text;
+        if(loc!=null||source!=null&&(Layer>0||terrainFolder!=null))text=SourceMark+Path.GetFileName(source)+"\n"+text;
         string suffix="."+Guid.NewGuid().ToString("N")+".tmp";
-        string tmp=pgm+suffix,png=terrain==null?null:TerrainMap.PathFor(pgm);
+        string tmp=pgm+suffix,png=terrain==null?null:TerrainMap.PathFor(pgm,terrainFolder);
         try {
             using (var fs=new FileStream(tmp,FileMode.CreateNew)) {
                 byte[] head=Encoding.ASCII.GetBytes($"P5\n{W} {H}\n255\n");
